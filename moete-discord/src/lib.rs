@@ -3,6 +3,7 @@
 use poise::serenity_prelude as serenity;
 
 pub mod cdn;
+pub mod chat;
 pub mod checks;
 pub mod color;
 pub mod embed;

@@ -12,6 +12,7 @@ serde_json.workspace = true
 rand.workspace = true
 serenity.workspace = true
 poise.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 once_cell.workspace = true
