@@ -8,6 +8,7 @@ pub use self::types::*;
 
 pub mod errors;
 pub mod memory;
+pub mod regexes;
 
 mod branding;
 mod config;

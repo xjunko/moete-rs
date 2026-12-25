@@ -120,6 +120,8 @@ pub struct Services {
     pub database: String,
     pub wise: String,
     pub twelve: String,
+    pub llm_url: String,
+    pub llm_api_key: String,
 }
 
 impl Default for Services {
@@ -129,6 +131,8 @@ impl Default for Services {
                 .expect("INSTANCE_DB_URL must be set in the environment"),
             wise: env::var("WISE_API_TOKEN").unwrap_or_default(),
             twelve: env::var("TWELVE_API_TOKEN").unwrap_or_default(),
+            llm_url: env::var("LLM_API_URL").unwrap_or_default(),
+            llm_api_key: env::var("LLM_API_KEY").unwrap_or_default(),
         }
     }
 }

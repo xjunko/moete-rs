@@ -2,8 +2,6 @@ pub mod listener;
 
 pub use refresh::refresh;
 
-mod regexes;
-
 mod add;
 mod clone;
 mod info;

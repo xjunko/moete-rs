@@ -12,6 +12,7 @@ music = ["dep:songbird"]
 moete-ext = { path = "../moete-ext" }
 moete-infra = { path = "../moete-infra" }
 once_cell.workspace = true
+regex.workspace = true
 poise.workspace = true
 serenity.workspace = true
 tokio.workspace = true

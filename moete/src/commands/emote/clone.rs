@@ -1,3 +1,4 @@
+use moete_core::regexes::RE_EMOTE;
 use moete_core::{
     MoeteContext,
     MoeteError,
@@ -5,7 +6,6 @@ use moete_core::{
 use moete_discord::checks::is_owner;
 use poise::CreateReply;
 
-use super::regexes::RE_EMOTE;
 use crate::serenity;
 
 /// Clones an emoji from a message, message_id, reference, url or literal emote.
