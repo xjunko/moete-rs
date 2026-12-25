@@ -7,15 +7,7 @@ pub async fn increment_word_for_user_id(
     user_id: i64,
     word: &str,
 ) -> Result<(), sqlx::Error> {
-    let exists = repositories::counter::find(pool, user_id, word).await?;
-
-    if exists.is_none() {
-        repositories::counter::create(pool, user_id, word).await?;
-    }
-
-    repositories::counter::increment(pool, user_id, word).await?;
-
-    Ok(())
+    repositories::counter::increment_or_upsert(pool, user_id, word).await
 }
 
 pub async fn get_counters(

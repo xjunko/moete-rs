@@ -68,9 +68,7 @@ pub async fn find_message_count(
     user_id: i64,
 ) -> Result<i64, sqlx::Error> {
     let count: (i64,) = sqlx::query_as(
-        "SELECT count(*) 
-        FROM messages 
-        WHERE user_id = $1",
+        "SELECT COALESCE((SELECT count FROM users WHERE id = $1), 0)",
     )
     .bind(user_id)
     .fetch_one(pool)

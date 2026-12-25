@@ -2,47 +2,16 @@ use sqlx::postgres;
 
 use crate::counter::Counter;
 
-pub async fn find(
-    pool: &postgres::PgPool,
-    user_id: i64,
-    word: &str,
-) -> Result<Option<Counter>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT user_id, word, count
-        FROM counters
-        WHERE user_id = $1 AND word = $2",
-    )
-    .bind(user_id)
-    .bind(word)
-    .fetch_optional(pool)
-    .await
-}
-
-pub async fn create(
-    pool: &postgres::PgPool,
-    user_id: i64,
-    word: &str,
-) -> Result<Counter, sqlx::Error> {
-    sqlx::query_as(
-        "INSERT INTO counters (user_id, word, count)
-        VALUES ($1, $2, 0)
-        RETURNING user_id, word, count",
-    )
-    .bind(user_id)
-    .bind(word)
-    .fetch_one(pool)
-    .await
-}
-
-pub async fn increment(
+pub async fn increment_or_upsert(
     pool: &postgres::PgPool,
     user_id: i64,
     word: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE counters
-        SET count = count + 1
-        WHERE user_id = $1 AND word = $2",
+        "INSERT INTO counters (user_id, word, count)
+        VALUES ($1, $2, 1)
+        ON CONFLICT (user_id, word)
+        DO UPDATE SET count = counters.count + 1",
     )
     .bind(user_id)
     .bind(word)

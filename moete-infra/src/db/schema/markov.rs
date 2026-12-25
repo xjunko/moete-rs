@@ -2,6 +2,7 @@ use sqlx::postgres;
 use tracing::info;
 
 pub async fn build(pool: &postgres::PgPool) -> Result<(), sqlx::Error> {
+    // users
     let res_users = sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS users (
@@ -13,6 +14,7 @@ pub async fn build(pool: &postgres::PgPool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // messages
     let res_messages = sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS messages (
@@ -24,6 +26,23 @@ pub async fn build(pool: &postgres::PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
+
+    // indexes, a separate query because we _dont_ need them necessarily,
+    // this is mostly for performance
+    {
+        let res_index = sqlx::query(
+            r#"
+        CREATE INDEX IF NOT EXISTS messages_user_id_idx
+        ON messages (user_id);
+        "#,
+        )
+        .execute(pool)
+        .await?;
+
+        if res_index.rows_affected() > 0 {
+            info!("Created index 'messages_user_id_idx' on messages(user_id).");
+        }
+    }
 
     match (res_users.rows_affected(), res_messages.rows_affected()) {
         (0, 0) => info!("Tables 'users' and 'messages' already exist."),
