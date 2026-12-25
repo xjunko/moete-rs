@@ -13,7 +13,7 @@ use serenity::all::{
 use sqlx::postgres;
 use tracing::info;
 
-use super::ALLOWED;
+use super::PERSONAS;
 
 const OPTIMAL_AMOUNT_MESSAGES: usize = 1 << 16;
 
@@ -42,11 +42,11 @@ async fn load_data(
 }
 
 pub fn get_user_id_from_index(index: i32) -> Option<u64> {
-    if index <= 0 || index > ALLOWED.len() as i32 {
+    if index <= 0 || index > PERSONAS.len() as i32 {
         return None;
     }
 
-    Some(ALLOWED[index as usize - 1])
+    Some(PERSONAS[index as usize - 1].0)
 }
 
 pub async fn generate(
@@ -54,7 +54,7 @@ pub async fn generate(
     starter: Option<String>,
     database: &Arc<postgres::PgPool>,
 ) -> Option<(Option<String>, u64)> {
-    if picked <= 0 || picked > ALLOWED.len() as i32 {
+    if picked <= 0 || picked > PERSONAS.len() as i32 {
         return None;
     }
 
@@ -168,6 +168,48 @@ pub async fn markov(
         }
 
         if let Some(picked) = picked
+            && let Some(user_id) = get_user_id_from_index(picked)
+        {
+            let serenity_ctx = ctx.serenity_context();
+            let before = match ctx {
+                poise::Context::Prefix(prefix) => Some(prefix.msg.id),
+                poise::Context::Application(_) => None,
+            };
+
+            // attempt to reply with our own LLM impl
+            if let Some(history) = super::llm::context_before(
+                serenity_ctx,
+                ctx.channel_id(),
+                before,
+            )
+            .await
+                && let Some(name) = super::persona_name(user_id)
+                && let Some(lines) = super::llm::ask(
+                    &state.config.services.llm_url,
+                    &state.config.services.llm_api_key,
+                    name,
+                    &moete_discord::chat::channel_name_for(
+                        serenity_ctx,
+                        ctx.channel_id(),
+                    ),
+                    &history,
+                )
+                .await
+            {
+                super::llm::send_reply(
+                    serenity_ctx,
+                    ctx.channel_id(),
+                    user_id,
+                    None,
+                    lines,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+
+        // welp, LLM doesn't work somehow, let's just use markov.
+        if let Some(picked) = picked
             && let Some((content, user_id)) =
                 generate(picked, starter, database).await
         {
@@ -208,7 +250,7 @@ pub async fn markov(
             }
 
             let cache = Arc::clone(&ctx.serenity_context().cache);
-            for (n, id) in ALLOWED.iter().enumerate() {
+            for (n, (id, _)) in PERSONAS.iter().enumerate() {
                 // Filter out if the user is not in the guild.
                 if let Some(guild) = ctx.guild()
                     && !guild.members.contains_key(&UserId::new(*id))

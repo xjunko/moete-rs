@@ -17,7 +17,7 @@ use serenity::all::{
 };
 use tokio::sync::Mutex;
 
-use super::ALLOWED;
+use super::PERSONAS;
 use super::text::generate;
 use crate::serenity;
 
@@ -58,7 +58,8 @@ pub async fn on_message(
 
         // check if any of our whitelisted member are in this server.
         for member in guild_id.members(ctx.http.clone(), None, None).await? {
-            if ALLOWED.contains(&member.user.id.into()) {
+            if !PERSONAS.iter().any(|(id, _)| *id == u64::from(member.user.id))
+            {
                 avail_members.push(member.user.id);
             }
         }
@@ -101,9 +102,40 @@ pub async fn on_message(
                 .unwrap_or(avail_members.first().unwrap()) // the unwraps are safe due to the is_empty check above.
         };
 
-        let picked_option = ALLOWED
+        //  try the llm first, else use markov.
+        if let Some(name) = super::persona_name(target_member.get()) {
+            let history = moete_discord::chat::recent_history_until(
+                ctx,
+                message.channel_id,
+                message,
+            )
+            .await;
+            let channel =
+                moete_discord::chat::channel_name_for(ctx, message.channel_id);
+            if let Some(lines) = super::llm::ask(
+                &data.config.services.llm_url,
+                &data.config.services.llm_api_key,
+                name,
+                &channel,
+                &history,
+            )
+            .await
+            {
+                super::llm::send_reply(
+                    ctx,
+                    message.channel_id,
+                    target_member.get(),
+                    Some(message),
+                    lines,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+
+        let picked_option = PERSONAS
             .iter()
-            .position(|id| *id == target_member.get())
+            .position(|(id, _)| *id == target_member.get())
             .map(|idx| idx as i32 + 1); // offset by one since generate uses 1-based index.
 
         // safe to assume we can generate now.

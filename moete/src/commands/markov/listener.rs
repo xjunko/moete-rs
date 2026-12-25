@@ -2,6 +2,7 @@ use moete_core::MoeteError;
 
 use super::{
     learn,
+    llm,
     random,
 };
 use crate::serenity;
@@ -27,6 +28,10 @@ pub async fn on_message(
         if configuration.server.allow_markov_random.value {
             random::on_message(ctx, message, data).await?;
         }
+    }
+
+    if !message.author.bot && message.webhook_id.is_none() {
+        llm::on_message(ctx, message, data).await?;
     }
 
     Ok(())

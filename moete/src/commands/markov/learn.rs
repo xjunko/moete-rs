@@ -1,8 +1,8 @@
 use moete_core::MoeteError;
 
 use super::{
-    ALLOWED,
     COMMON_BOT_PREFIXES,
+    PERSONAS,
 };
 use crate::serenity;
 
@@ -12,7 +12,7 @@ pub async fn on_message(
     message: &serenity::Message,
     data: &moete_core::State,
 ) -> Result<(), MoeteError> {
-    if !ALLOWED.contains(&message.author.id.into()) {
+    if !PERSONAS.iter().any(|(id, _)| *id == u64::from(message.author.id)) {
         return Ok(());
     }
 
