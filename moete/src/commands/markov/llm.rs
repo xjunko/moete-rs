@@ -31,6 +31,8 @@ use crate::commands::markov::{
 };
 use crate::serenity;
 
+const RANDOM_PERSONA_CAMEOS: f32 = 0.01;
+
 static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
 static MESSAGES: Lazy<Mutex<HashMap<u64, u64>>> =
@@ -305,7 +307,8 @@ pub async fn on_message(
 
     // are they mentioning the bot + a persona name?
     let persona = if let Some(original) = replied_persona {
-        if rand::random::<f32>() < 0.10 {
+        // this was fairly annoying, so i tuned it down.
+        if rand::random::<f32>() < RANDOM_PERSONA_CAMEOS {
             pick_diff_persona(ctx, guild_id, original, message.author.id.get())
                 .await
         } else {
