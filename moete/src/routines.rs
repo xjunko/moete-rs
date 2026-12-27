@@ -1,11 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use once_cell::sync::Lazy;
 use rand::rngs::StdRng;
 use rand::{
     Rng,
     SeedableRng,
 };
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tracing::warn;
 
@@ -49,18 +52,31 @@ pub async fn ping_status(config: Arc<moete_core::Config>) {
         return;
     }
 
+    let client = reqwest::Client::new();
     loop {
-        reqwest::get(&config.discord.ping_url).await.ok();
+        // a stuck one would stop all the pings after it
+        let ping = client.get(*ping_url).timeout(Duration::from_secs(10));
+        ping.send().await.ok();
         sleep(Duration::from_secs(30)).await;
     }
 }
 
+// all of them, dropping it stops them
+static TASKS: Lazy<Mutex<JoinSet<()>>> =
+    Lazy::new(|| Mutex::new(JoinSet::new()));
+
 pub async fn start(ctx: Arc<serenity::Context>, state: moete_core::State) {
-    tokio::spawn(status_rotate(ctx.clone(), state.config.clone()));
-    tokio::spawn(ping_status(state.config.clone()));
-    tokio::spawn(memory_trim());
-    tokio::spawn(commands::emote::refresh(ctx.clone(), state.clone()));
-    tokio::spawn(commands::pakb::banner_rotate(
+    let mut tasks = TASKS.lock().await;
+
+    // discord can give us a new session anytime, and the old tasks are stuck
+    // with the dead one
+    *tasks = JoinSet::new();
+
+    tasks.spawn(status_rotate(ctx.clone(), state.config.clone()));
+    tasks.spawn(ping_status(state.config.clone()));
+    tasks.spawn(memory_trim());
+    tasks.spawn(commands::emote::refresh(ctx.clone(), state.clone()));
+    tasks.spawn(commands::pakb::banner_rotate(
         ctx.clone(),
         state.config.clone(),
     ));
