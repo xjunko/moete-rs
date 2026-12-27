@@ -33,7 +33,7 @@ use super::{
 };
 use crate::serenity;
 
-const RANDOM_PERSONA_CAMEOS: f32 = 0.01;
+const RANDOM_PERSONA_CAMEOS: f32 = 0.001;
 const HISTORY: u8 = 50;
 const MAX_REPLY_LINES: usize = 6;
 
