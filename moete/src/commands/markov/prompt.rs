@@ -9,6 +9,8 @@ use moete_discord::chat::{
 use serenity::all::{
     ChannelId,
     Message,
+    MessageId,
+    User,
 };
 
 use super::{
@@ -30,6 +32,39 @@ const SILENCE_SECONDS: i64 = 30 * 60;
 pub struct Prompt {
     pub system: String,
     pub context: String,
+}
+
+/// what the persona is answering
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    Message(&'a Message),
+    /// made up message, so there's something to start from
+    Starter {
+        author: &'a User,
+        text: &'a str,
+        before: Option<MessageId>,
+    },
+    /// whatever was said last
+    Latest {
+        before: Option<MessageId>,
+    },
+}
+
+impl<'a> Target<'a> {
+    pub fn message(self) -> Option<&'a Message> {
+        match self {
+            Self::Message(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    /// where the history ends
+    pub fn before(self) -> Option<MessageId> {
+        match self {
+            Self::Message(message) => Some(message.id),
+            Self::Starter { before, .. } | Self::Latest { before } => before,
+        }
+    }
 }
 
 struct Turn {
@@ -118,28 +153,30 @@ fn push_message(
     text: String,
     m: &Message,
 ) {
-    let ts = m.timestamp.unix_timestamp();
+    push_turn(turns, Turn::new(name, text, m), m.message_reference.is_some());
+}
 
+fn push_turn(turns: &mut Vec<Turn>, turn: Turn, is_reply: bool) {
     if let Some(last) = turns.last_mut() {
-        let gap = ts - last.end;
+        let gap = turn.end - last.end;
         if gap > SILENCE_SECONDS {
             turns.clear(); // old conversation, not relevant anymore
-        } else if last.name == name
-            && name != SOMEONE
+        } else if last.name == turn.name
+            && turn.name != SOMEONE
             && gap <= JOIN_SECONDS
-            && m.message_reference.is_none()
+            && !is_reply
         {
             if last.lines.len() >= MAX_LINES {
                 last.lines.remove(0);
             }
-            last.lines.push(text);
-            last.ids.push(m.id.get());
-            last.end = ts;
+            last.lines.extend(turn.lines);
+            last.ids.extend(turn.ids);
+            last.end = turn.end;
             return;
         }
     }
 
-    turns.push(Turn::new(name, text, m));
+    turns.push(turn);
 }
 
 fn trim(turns: &mut Vec<Turn>) {
@@ -164,14 +201,13 @@ fn trim(turns: &mut Vec<Turn>) {
     }
 }
 
-/// builds the prompt from the history (oldest first). `target` is the message
-/// being answered, without one it's whatever was said last
+/// builds the prompt from the history (oldest first)
 pub async fn build(
     ctx: &serenity::Context,
     channel_id: ChannelId,
     persona_id: u64,
     history: &[Message],
-    target: Option<&Message>,
+    target: Target<'_>,
 ) -> Option<Prompt> {
     let persona = persona_name(persona_id)?;
     let mut turns: Vec<Turn> = Vec::new();
@@ -185,27 +221,42 @@ pub async fn build(
         }
     }
 
-    if let Some(target) = target {
-        // no noise check, they're talking to us so it has to be in there
-        let name = speaker(target, persona_id).await?;
-        let text = message_text(target)?;
-        push_message(&mut turns, name, text, target);
-        trim(&mut turns);
+    match target {
+        Target::Message(target) => {
+            // no noise check, they're talking to us so it has to be in there
+            let name = speaker(target, persona_id).await?;
+            let text = message_text(target)?;
+            push_message(&mut turns, name, text, target);
+            trim(&mut turns);
 
-        // might be replying to something way older
-        if let Some(replied) = target.referenced_message.as_deref()
-            && !turns.iter().any(|turn| turn.ids.contains(&replied.id.get()))
-            && let Some(name) = speaker(replied, persona_id).await
-            && let Some(text) = message_text(replied)
-        {
-            let before_last = turns.len() - 1;
-            turns.insert(before_last, Turn::new(name, text, replied));
-        }
-    } else {
-        // the model never learned to answer itself
-        while turns.last().is_some_and(|turn| turn.name == persona) {
-            turns.pop();
-        }
+            // might be replying to something way older
+            if let Some(replied) = target.referenced_message.as_deref()
+                && !turns
+                    .iter()
+                    .any(|turn| turn.ids.contains(&replied.id.get()))
+                && let Some(name) = speaker(replied, persona_id).await
+                && let Some(text) = message_text(replied)
+            {
+                let before_last = turns.len() - 1;
+                turns.insert(before_last, Turn::new(name, text, replied));
+            }
+        },
+        Target::Starter { author, text, .. } => {
+            let name =
+                user_name(author.id.get(), author.display_name(), persona_id);
+            let text = clean_text(text, MAX_CHARS, |id| {
+                persona_name(id).map(|name| name.to_string())
+            })?;
+            let end = serenity::Timestamp::now().unix_timestamp();
+            let turn = Turn { name, lines: vec![text], ids: vec![], end };
+            push_turn(&mut turns, turn, false);
+        },
+        Target::Latest { .. } => {
+            // the model never learned to answer itself
+            while turns.last().is_some_and(|turn| turn.name == persona) {
+                turns.pop();
+            }
+        },
     }
     trim(&mut turns);
 

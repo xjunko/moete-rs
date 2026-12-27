@@ -25,7 +25,9 @@ pub async fn on_message(
             learn::on_message(ctx, message, data).await?;
         }
 
-        if configuration.server.allow_markov_random.value {
+        if configuration.server.allow_markov_random.value
+            && configuration.server.allow_markov_generation.value
+        {
             random::on_message(ctx, message, data).await?;
         }
     }

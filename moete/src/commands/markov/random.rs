@@ -23,6 +23,7 @@ use super::llm::{
     Outcome,
 };
 use super::persona_name;
+use super::prompt::Target;
 use super::text::post_generated;
 use crate::serenity;
 
@@ -112,8 +113,8 @@ async fn chime_in(
 
     //  try the llm first, else use markov.
     let channel_id = message.channel_id;
-    let outcome =
-        llm::respond(ctx, data, channel_id, persona, Some(message), None).await;
+    let target = Target::Message(message);
+    let outcome = llm::respond(ctx, data, channel_id, persona, target).await;
     if outcome == Outcome::Failed {
         let seed = pick_seed_word(ctx, message).await;
         post_generated(ctx, database, channel_id, persona, seed, None).await;

@@ -18,6 +18,7 @@ use super::llm::{
     self,
     Outcome,
 };
+use super::prompt::Target;
 use super::{
     PERSONAS,
     persona_index,
@@ -205,6 +206,12 @@ pub async fn markov(
                 poise::Context::Prefix(prefix) => Some(prefix.msg.id),
                 poise::Context::Application(_) => None,
             };
+            let target = match starter.as_deref() {
+                Some(text) => {
+                    Target::Starter { author: ctx.author(), text, before }
+                },
+                None => Target::Latest { before },
+            };
 
             // attempt to reply with our own LLM impl
             let outcome = llm::respond(
@@ -212,8 +219,7 @@ pub async fn markov(
                 state,
                 ctx.channel_id(),
                 user_id,
-                None,
-                before,
+                target,
             )
             .await;
             if outcome == Outcome::Sent {

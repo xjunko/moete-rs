@@ -12,8 +12,7 @@ use serenity::all::{
     ChannelId,
     CreateAllowedMentions,
     GuildId,
-    Message,
-    MessageId,
+    UserId,
 };
 use tokio::sync::Mutex;
 use tracing::{
@@ -24,6 +23,7 @@ use tracing::{
 use super::prompt::{
     self,
     Prompt,
+    Target,
 };
 use super::{
     persona_id,
@@ -83,7 +83,7 @@ async fn complete(
             ],
             "temperature": 0.7,
             "min_p": 0.05,
-            "max_tokens": 80
+            "max_tokens": 160
         }));
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
@@ -108,15 +108,13 @@ async fn complete(
     if lines.is_empty() { None } else { Some(lines) }
 }
 
-/// replies as the persona. answers `target` if there's one, else whatever was
-/// said last before `before`
+/// replies to the target as the persona
 pub async fn respond(
     ctx: &serenity::Context,
     data: &moete_core::State,
     channel_id: ChannelId,
     persona_id: u64,
-    target: Option<&Message>,
-    before: Option<MessageId>,
+    target: Target<'_>,
 ) -> Outcome {
     let services = &data.config.services;
     if services.llm_url.is_empty() {
@@ -130,8 +128,8 @@ pub async fn respond(
         let _guard = LOCK.lock().await;
 
         // has to be after the lock, else it's outdated by the time it's our turn
-        let before = target.map(|m| m.id).or(before);
-        let history = recent_history(ctx, channel_id, before, HISTORY).await;
+        let history =
+            recent_history(ctx, channel_id, target.before(), HISTORY).await;
         let Some(prompt) =
             prompt::build(ctx, channel_id, persona_id, &history, target).await
         else {
@@ -154,7 +152,8 @@ pub async fn respond(
 
     for (i, line) in lines.into_iter().enumerate() {
         let content = if i == 0 {
-            with_quote(line, target, target.and_then(|m| m.guild_id)).await
+            let replied = target.message();
+            with_quote(line, replied, replied.and_then(|m| m.guild_id)).await
         } else {
             tokio::time::sleep(Duration::from_millis(1200)).await;
             line
@@ -240,6 +239,10 @@ pub async fn on_message(
             original
         }
     } else if let Some(mentioned) = mentioned_persona(ctx, message) {
+        // same as the command, quietly ignore if they're not in the server
+        if guild_id.member(ctx, UserId::new(mentioned)).await.is_err() {
+            return Ok(());
+        }
         mentioned
     } else {
         return Ok(());
@@ -250,9 +253,8 @@ pub async fn on_message(
     let database = database.clone();
     tokio::spawn(async move {
         let channel_id = message.channel_id;
-        let outcome =
-            respond(&ctx, &data, channel_id, persona, Some(&message), None)
-                .await;
+        let target = Target::Message(&message);
+        let outcome = respond(&ctx, &data, channel_id, persona, target).await;
 
         if outcome == Outcome::Failed {
             super::text::post_generated(
