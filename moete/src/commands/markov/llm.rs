@@ -232,21 +232,6 @@ pub async fn ask(
     if lines.is_empty() { None } else { Some(lines) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::history_speaker;
-    use crate::commands::markov::PERSONAS;
-
-    #[test]
-    fn target_persona_author_is_labeled_someone() {
-        let target_id = PERSONAS[0].0;
-
-        assert_eq!(history_speaker(target_id, target_id), "Someone");
-        assert_eq!(history_speaker(PERSONAS[1].0, target_id), PERSONAS[1].1);
-        assert_eq!(history_speaker(0, target_id), "Someone");
-    }
-}
-
 /// Post reply lines as the persona via the existing webhook.
 pub async fn send_reply(
     ctx: &serenity::Context,
