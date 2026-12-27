@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+use std::time::Duration;
+
 use moete_core::{
     MoeteContext,
     MoeteError,
@@ -24,8 +27,13 @@ impl Urban {
             "https://api.urbandictionary.com/v0/define?term={}",
             term.replace(" ", "%20")
         );
-        let resp =
-            reqwest::get(&url).await?.json::<serde_json::Value>().await?;
+        let resp = reqwest::Client::new()
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?
+            .json::<serde_json::Value>()
+            .await?;
 
         if resp["list"].as_array().unwrap().is_empty() {
             return Err("No results found".into());
@@ -46,8 +54,7 @@ impl Urban {
             })
             .collect();
 
-        // entry.sort_by(|a, b| a._like.cmp(&b._like));
-        entry.sort_by_key(|a| a._like);
+        entry.sort_by_key(|a| Reverse(a._like));
 
         Ok(entry)
     }
