@@ -81,7 +81,7 @@ async fn complete(
                 { "role": "system", "content": prompt.system },
                 { "role": "user", "content": prompt.context }
             ],
-            "temperature": 0.9,
+            "temperature": 0.7,
             "min_p": 0.05,
             "max_tokens": 80
         }));
