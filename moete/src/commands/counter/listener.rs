@@ -3,6 +3,7 @@ use std::env;
 
 use moete_core::MoeteError;
 use once_cell::sync::Lazy;
+use tracing::warn;
 
 use crate::serenity;
 
@@ -10,8 +11,11 @@ pub static WORDS: Lazy<HashMap<String, Vec<String>>> = Lazy::new(|| {
     let mut map = HashMap::new();
     let words_env = env::var("INSTANCE_WORD_LISTS").unwrap_or("".to_string());
 
-    for entry in words_env.split("|") {
-        let (main, variations) = entry.split_once(":").unwrap();
+    for entry in words_env.split("|").filter(|e| !e.trim().is_empty()) {
+        let Some((main, variations)) = entry.split_once(":") else {
+            warn!("Invalid word list entry, skipping: {}", entry);
+            continue;
+        };
         map.insert(
             main.to_string(),
             variations
