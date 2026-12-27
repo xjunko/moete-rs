@@ -99,17 +99,26 @@ fn mentioned_persona(
         .find_map(persona_id)
 }
 
+fn history_speaker(author_id: u64, target_persona_id: u64) -> &'static str {
+    if author_id == target_persona_id {
+        "Someone"
+    } else {
+        persona_name(author_id).unwrap_or("Someone")
+    }
+}
+
 /// Build the two-message prompt and ask the model. Returns reply lines.
 pub async fn ask(
     url: &str,
     api_key: &str,
-    persona: &str,
+    persona_id: u64,
     channel: &str,
     history: &[Message],
 ) -> Option<Vec<String>> {
     if url.is_empty() {
         return None;
     }
+    let persona = persona_name(persona_id)?;
 
     // (speaker name, lines, last timestamp)
     let mut turns: Vec<(String, Vec<String>, i64)> = Vec::new();
@@ -122,10 +131,11 @@ pub async fn ask(
                 // Other bots/webhooks, or our own unmapped old messages:
                 // ignore so we never feed Discord noise to the model.
                 continue;
-            } else if let Some(uid) = persona_name(m.author.id.get()) {
-                (uid, m.content.as_str())
             } else {
-                ("Someone", m.content.as_str())
+                (
+                    history_speaker(m.author.id.get(), persona_id),
+                    m.content.as_str(),
+                )
             };
             let Some(text) = clean(raw, 300) else { continue };
             let ts = m.timestamp.unix_timestamp();
@@ -220,6 +230,21 @@ pub async fn ask(
         .take(6)
         .collect();
     if lines.is_empty() { None } else { Some(lines) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_speaker;
+    use crate::commands::markov::PERSONAS;
+
+    #[test]
+    fn target_persona_author_is_labeled_someone() {
+        let target_id = PERSONAS[0].0;
+
+        assert_eq!(history_speaker(target_id, target_id), "Someone");
+        assert_eq!(history_speaker(PERSONAS[1].0, target_id), PERSONAS[1].1);
+        assert_eq!(history_speaker(0, target_id), "Someone");
+    }
 }
 
 /// Post reply lines as the persona via the existing webhook.
@@ -320,15 +345,13 @@ pub async fn on_message(
         return Ok(());
     };
 
-    let Some(name) = persona_name(persona) else { return Ok(()) };
-
     let history = recent_history_until(ctx, message.channel_id, message).await;
     let channel = channel_name_for(ctx, message.channel_id);
 
     if let Some(lines) = ask(
         &data.config.services.llm_url,
         &data.config.services.llm_api_key,
-        name,
+        persona,
         &channel,
         &history,
     )

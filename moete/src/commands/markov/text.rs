@@ -183,11 +183,11 @@ pub async fn markov(
                 before,
             )
             .await
-                && let Some(name) = super::persona_name(user_id)
+                && super::persona_name(user_id).is_some()
                 && let Some(lines) = super::llm::ask(
                     &state.config.services.llm_url,
                     &state.config.services.llm_api_key,
-                    name,
+                    user_id,
                     &moete_discord::chat::channel_name_for(
                         serenity_ctx,
                         ctx.channel_id(),

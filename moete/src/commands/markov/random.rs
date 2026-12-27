@@ -102,7 +102,7 @@ pub async fn on_message(
         };
 
         //  try the llm first, else use markov.
-        if let Some(name) = super::persona_name(target_member.get()) {
+        if super::persona_name(target_member.get()).is_some() {
             let history = moete_discord::chat::recent_history_until(
                 ctx,
                 message.channel_id,
@@ -114,7 +114,7 @@ pub async fn on_message(
             if let Some(lines) = super::llm::ask(
                 &data.config.services.llm_url,
                 &data.config.services.llm_api_key,
-                name,
+                target_member.get(),
                 &channel,
                 &history,
             )
