@@ -58,8 +58,7 @@ pub async fn on_message(
 
         // check if any of our whitelisted member are in this server.
         for member in guild_id.members(ctx.http.clone(), None, None).await? {
-            if !PERSONAS.iter().any(|(id, _)| *id == u64::from(member.user.id))
-            {
+            if PERSONAS.iter().any(|(id, _)| *id == u64::from(member.user.id)) {
                 avail_members.push(member.user.id);
             }
         }
