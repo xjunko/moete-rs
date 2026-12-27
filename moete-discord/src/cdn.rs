@@ -1,8 +1,11 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose;
 use serde_json::json;
+
+const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub async fn get_cdn_url(
     url: &str,
@@ -12,6 +15,7 @@ pub async fn get_cdn_url(
 
     if let Ok(res) = client
         .post("https://discord.com/api/v9/attachments/refresh-urls")
+        .timeout(TIMEOUT)
         .header("Authorization", &config.discord.token_cdn)
         .json(&json!({
             "attachment_urls": [url]
@@ -36,7 +40,7 @@ pub async fn get_cdn_url(
 pub async fn to_base64(url: &str) -> Option<String> {
     let client = reqwest::Client::new();
 
-    if let Ok(res) = client.get(url).send().await {
+    if let Ok(res) = client.get(url).timeout(TIMEOUT).send().await {
         if !res.status().is_success() {
             return None;
         }

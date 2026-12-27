@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{
     debug,
     error,
+    warn,
 };
 
 use super::{
@@ -87,10 +88,7 @@ impl EmoteManager {
         for guild_id in cache.guilds() {
             if let Some(name) = guild_id.name(cache) {
                 if name.contains(query) {
-                    let found: Vec<serenity::Emoji> = http
-                        .get_emojis(serenity::GuildId::new(guild_id.get()))
-                        .await?;
-                    emojis.extend(found);
+                    emojis.extend(http.get_emojis(guild_id).await?);
                 }
             } else {
                 error!("Guild name not found in cache: {:?}", guild_id);
@@ -100,28 +98,36 @@ impl EmoteManager {
     }
 
     /// Fetches all the emojis that the bot can access.
+    /// also tells if every server worked, a dead one shouldn't ruin the rest
     async fn fetch_guild_emojis(
         ctx: &serenity::Context,
         config: Arc<Config>,
-    ) -> Result<Vec<serenity::Emoji>, MoeteError> {
+    ) -> (Vec<serenity::Emoji>, bool) {
         let mut emojis: Vec<serenity::Emoji> = Vec::new();
+        let mut complete = true;
 
         for query in
             config.moete.whitelisted.iter().chain(config.moete.owned.iter())
         {
-            if let Ok(id) = query.parse::<u64>() {
-                let found = Self::fetch_guild_emojis_by_id(ctx, id).await?;
-                debug!("Found {} emojis in guild ID={}", found.len(), id);
-                emojis.extend(found);
+            let found = if let Ok(id) = query.parse::<u64>() {
+                Self::fetch_guild_emojis_by_id(ctx, id).await
             } else {
-                let found =
-                    Self::fetch_guild_emojis_by_name(ctx, query).await?;
-                debug!("Found {} emojis in guild Query={}", found.len(), query);
-                emojis.extend(found);
+                Self::fetch_guild_emojis_by_name(ctx, query).await
+            };
+
+            match found {
+                Ok(found) => {
+                    debug!("Found {} emojis in guild {}", found.len(), query);
+                    emojis.extend(found);
+                },
+                Err(err) => {
+                    warn!("Failed to get emojis from guild {query}: {err}");
+                    complete = false;
+                },
             }
         }
 
-        Ok(emojis)
+        (emojis, complete)
     }
 
     /// Returns an iterator over all emojis the bot can access.
@@ -137,9 +143,22 @@ impl EmoteManager {
         ctx: &serenity::Context,
         config: Arc<Config>,
     ) {
-        self.internal = Self::fetch_bot_emojis(ctx).await.unwrap_or_default();
-        self.external =
-            Self::fetch_guild_emojis(ctx, config).await.unwrap_or_default();
+        match Self::fetch_bot_emojis(ctx).await {
+            Ok(found) => self.internal = found,
+            Err(err) => warn!("Failed to get the bot emojis: {err}"),
+        }
+
+        let (mut external, complete) =
+            Self::fetch_guild_emojis(ctx, config).await;
+        if !complete {
+            // keep what we had, better than losing them until the next refresh
+            for old in std::mem::take(&mut self.external) {
+                if !external.iter().any(|e| e.id == old.id) {
+                    external.push(old);
+                }
+            }
+        }
+        self.external = external;
 
         self.internal.sort_by(|a, b| a.name.cmp(&b.name));
         self.external.sort_by(|a, b| a.name.cmp(&b.name));

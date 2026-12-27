@@ -32,12 +32,7 @@ pub async fn emote(ctx: MoeteContext<'_>) -> Result<(), MoeteError> {
         ["info", "Get EmoteManager info / Emote info"],
         ["add*", "Add an emote to the bot"],
         ["delete*", "Delete an emote from the bot"],
-        ["rename*", "Rename an emote in the bot"],
         ["steal*", "Steal an emote from a message"],
-        [
-            "stealmultiple*",
-            "Same thing as `steal` but with multiple message IDs",
-        ],
     ]
     .iter()
     .map(|c| format!("`{}`: {}", c[0], c[1]))
