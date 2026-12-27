@@ -159,6 +159,9 @@ pub async fn on_message(
                     ctx,
                     true,
                     ExecuteWebhook::new()
+                        .allowed_mentions(
+                            moete_discord::webhook::safe_mentions(),
+                        )
                         .username(user.display_name())
                         .avatar_url(user.face())
                         .content(content),

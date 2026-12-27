@@ -2,6 +2,7 @@ use moete_core::{
     MoeteContext,
     MoeteError,
 };
+use poise::CreateReply;
 use serenity::all::ExecuteWebhook;
 use tracing::error;
 
@@ -34,6 +35,7 @@ async fn send_message(
                 ctx.serenity_context().http.clone(),
                 true,
                 ExecuteWebhook::new()
+                    .allowed_mentions(moete_discord::webhook::safe_mentions())
                     .content(msg.clone())
                     .avatar_url(user.face())
                     .username(user.display_name()),
@@ -47,8 +49,16 @@ async fn send_message(
     }
 
     // Fallback to normal message if webhook fails
-    ctx.say(format!("{} - {}", msg.clone(), ctx.author().display_name()))
-        .await?;
+    ctx.send(
+        CreateReply::default()
+            .content(format!(
+                "{} - {}",
+                msg.clone(),
+                ctx.author().display_name()
+            ))
+            .allowed_mentions(moete_discord::webhook::safe_mentions()),
+    )
+    .await?;
     Ok(())
 }
 

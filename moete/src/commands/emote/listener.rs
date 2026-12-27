@@ -3,7 +3,10 @@ use moete_core::regexes::{
     RE_EMOTE_CLEAN,
     RE_EMOTE_TYPED,
 };
-use serenity::all::ExecuteWebhook;
+use serenity::all::{
+    CreateMessage,
+    ExecuteWebhook,
+};
 use tracing::{
     debug,
     error,
@@ -76,6 +79,9 @@ pub async fn on_message(
                     &ctx.http,
                     true,
                     ExecuteWebhook::new()
+                        .allowed_mentions(
+                            moete_discord::webhook::safe_mentions(),
+                        )
                         .content(converted.clone())
                         .username(user.display_name())
                         .avatar_url(user.face()),
@@ -91,9 +97,15 @@ pub async fn on_message(
         // Webhook failed, fallback to normal message
         if let Err(err) = message
             .channel_id
-            .say(
+            .send_message(
                 &ctx.http,
-                format!("{} - {}", converted.clone(), user.display_name()),
+                CreateMessage::new()
+                    .content(format!(
+                        "{} - {}",
+                        converted.clone(),
+                        user.display_name()
+                    ))
+                    .allowed_mentions(moete_discord::webhook::safe_mentions()),
             )
             .await
         {

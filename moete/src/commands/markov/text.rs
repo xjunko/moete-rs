@@ -232,6 +232,9 @@ pub async fn markov(
                         ctx.serenity_context(),
                         true,
                         ExecuteWebhook::new()
+                            .allowed_mentions(
+                                moete_discord::webhook::safe_mentions(),
+                            )
                             .username(user.display_name())
                             .avatar_url(user.face())
                             .content(content),

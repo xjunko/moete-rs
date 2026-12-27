@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use once_cell::sync::Lazy;
 use serenity::all::{
+    CreateAllowedMentions,
     CreateWebhook,
     WebhookType,
 };
@@ -13,6 +14,11 @@ use crate::serenity;
 // as much as i like to avoid global state, this is the easiest way to cache webhooks
 static CACHE: Lazy<Mutex<HashMap<serenity::ChannelId, serenity::Webhook>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// only user pings go through, @everyone and roles are just for show
+pub fn safe_mentions() -> CreateAllowedMentions {
+    CreateAllowedMentions::new().all_users(true)
+}
 
 pub async fn get_or_create_webhook(
     ctx: &serenity::Context,
