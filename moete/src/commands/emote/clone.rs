@@ -132,6 +132,9 @@ pub async fn clone(
                 )
                 .await?;
         }
+    } else {
+        ctx.reply("Slash is not implemented yet, use the prefix command.")
+            .await?;
     }
     Ok(())
 }

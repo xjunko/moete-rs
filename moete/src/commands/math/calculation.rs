@@ -11,10 +11,11 @@ use moete_core::{
     aliases("calculate", "eval")
 )]
 pub async fn calc(
-    _ctx: MoeteContext<'_>,
+    ctx: MoeteContext<'_>,
     #[description = "Math expression to evaluate"]
     #[rest]
     _code: String,
 ) -> Result<(), MoeteError> {
+    ctx.reply("This command is not implemented yet.").await?;
     Ok(())
 }
