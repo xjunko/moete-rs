@@ -5,6 +5,7 @@ use moete_core::MoeteError;
 use moete_discord::chat::{
     channel_name_for,
     clean,
+    quote_header,
     recent_history_until,
     strip_quote,
 };
@@ -13,7 +14,6 @@ use rand::seq::IndexedRandom;
 use serenity::all::{
     ChannelId,
     CreateAllowedMentions,
-    ExecuteWebhook,
     GetMessages,
     Message,
     MessageId,
@@ -240,24 +240,11 @@ pub async fn send_reply(
     reply_to: Option<&Message>,
     lines: Vec<String>,
 ) -> Result<(), MoeteError> {
-    let Some(webhook) =
-        moete_discord::webhook::get_or_create_webhook(ctx, channel_id).await
-    else {
-        return Ok(());
-    };
     let Ok(user) = UserId::new(persona_id).to_user(&ctx.http).await else {
         return Ok(());
     };
 
-    let header = reply_to.map(|m| {
-        let snippet: String = clean(&m.content, 300)
-            .unwrap_or_else(|| m.content.clone())
-            .replace('\n', " ")
-            .chars()
-            .take(60)
-            .collect();
-        format!("-# ↪ [**{}**]({}): {}", m.author.name, m.link(), snippet)
-    });
+    let header = reply_to.map(|m| quote_header(m, m.guild_id));
 
     for (i, line) in lines.iter().enumerate() {
         let content = if i == 0 && header.is_some() {
@@ -265,20 +252,19 @@ pub async fn send_reply(
         } else {
             line.clone()
         };
-        if let Ok(Some(sent)) = webhook
-            .execute(
-                ctx,
-                true,
-                ExecuteWebhook::new()
-                    .username(user.display_name())
-                    .avatar_url(user.face())
-                    .allowed_mentions(CreateAllowedMentions::new())
-                    .content(content),
-            )
-            .await
-        {
-            MESSAGES.lock().await.insert(sent.id.get(), persona_id);
-        }
+        let Some(sent) = moete_discord::webhook::send_as_user(
+            ctx,
+            channel_id,
+            &user,
+            content,
+            CreateAllowedMentions::new(),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        MESSAGES.lock().await.insert(sent.id.get(), persona_id);
+
         if i + 1 < lines.len() {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }

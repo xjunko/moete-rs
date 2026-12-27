@@ -11,10 +11,7 @@ use rand::{
     random,
     rng,
 };
-use serenity::all::{
-    ChannelId,
-    ExecuteWebhook,
-};
+use serenity::all::ChannelId;
 use tokio::sync::Mutex;
 
 use super::PERSONAS;
@@ -147,26 +144,15 @@ pub async fn on_message(
             generate(picked_option, seed_word, database).await
             && let Some(content) = content
             && let Ok(user) = target_member.to_user(ctx.http.clone()).await
-            && let Some(webhook) =
-                moete_discord::webhook::get_or_create_webhook(
-                    ctx,
-                    message.channel_id,
-                )
-                .await
         {
-            let _ = webhook
-                .execute(
-                    ctx,
-                    true,
-                    ExecuteWebhook::new()
-                        .allowed_mentions(
-                            moete_discord::webhook::safe_mentions(),
-                        )
-                        .username(user.display_name())
-                        .avatar_url(user.face())
-                        .content(content),
-                )
-                .await;
+            moete_discord::webhook::send_as_user(
+                ctx,
+                message.channel_id,
+                &user,
+                content,
+                moete_discord::webhook::safe_mentions(),
+            )
+            .await;
         }
     }
 

@@ -2,8 +2,15 @@ use moete_core::{
     MoeteContext,
     MoeteError,
 };
+use moete_discord::chat::{
+    MAX_LENGTH,
+    with_quote,
+};
+use moete_discord::webhook::{
+    safe_mentions,
+    send_as_user,
+};
 use poise::CreateReply;
-use serenity::all::ExecuteWebhook;
 use tracing::error;
 
 /// Sends a message
@@ -12,53 +19,56 @@ async fn send_message(
     who: serenity::all::User,
     msg: String,
 ) -> Result<(), MoeteError> {
-    if let poise::Context::Prefix(prefix_ctx) = ctx
-        && let Err(e) =
-            prefix_ctx.msg.delete(&ctx.serenity_context().http.clone()).await
+    let data: &moete_core::State = ctx.data();
+    let msg = data.emotes.lock().await.text(&msg);
+
+    if msg.chars().count() > MAX_LENGTH {
+        ctx.reply(format!(
+            "Message too long, the limit is {} characters.",
+            MAX_LENGTH
+        ))
+        .await?;
+        return Ok(());
+    }
+
+    let original = match ctx {
+        poise::Context::Prefix(prefix_ctx) => Some(prefix_ctx.msg),
+        poise::Context::Application(_) => None,
+    };
+    let msg = with_quote(
+        msg,
+        original.and_then(|m| m.referenced_message.as_deref()),
+        ctx.guild_id(),
+    );
+
+    let sent = send_as_user(
+        ctx.serenity_context(),
+        ctx.channel_id(),
+        &who,
+        msg.clone(),
+        safe_mentions(),
+    )
+    .await;
+
+    // Fallback to normal message if webhook fails
+    if sent.is_none() {
+        ctx.send(
+            CreateReply::default()
+                .content(format!("{} - {}", msg, ctx.author().display_name()))
+                .allowed_mentions(safe_mentions()),
+        )
+        .await?;
+    }
+
+    // it's out now, safe to delete. files and stickers don't carry over tho
+    if let Some(original) = original
+        && original.attachments.is_empty()
+        && original.sticker_items.is_empty()
+        && let Err(e) = original.delete(ctx.http()).await
     {
         error!("Failed to delete message: {:?}", e);
     }
 
-    let data: &moete_core::State = ctx.data();
-    let msg = data.emotes.lock().await.text(&msg);
-
-    if let Some(webhook) = moete_discord::webhook::get_or_create_webhook(
-        ctx.serenity_context(),
-        ctx.channel_id(),
-    )
-    .await
-    {
-        let user = who;
-
-        if let Err(e) = webhook
-            .execute(
-                ctx.serenity_context().http.clone(),
-                true,
-                ExecuteWebhook::new()
-                    .allowed_mentions(moete_discord::webhook::safe_mentions())
-                    .content(msg.clone())
-                    .avatar_url(user.face())
-                    .username(user.display_name()),
-            )
-            .await
-        {
-            error!("Failed to execute webhook: {:?}", e);
-        } else {
-            return Ok(());
-        }
-    }
-
-    // Fallback to normal message if webhook fails
-    ctx.send(
-        CreateReply::default()
-            .content(format!(
-                "{} - {}",
-                msg.clone(),
-                ctx.author().display_name()
-            ))
-            .allowed_mentions(moete_discord::webhook::safe_mentions()),
-    )
-    .await?;
     Ok(())
 }
 

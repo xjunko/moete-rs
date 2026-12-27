@@ -4,9 +4,11 @@ use once_cell::sync::Lazy;
 use serenity::all::{
     CreateAllowedMentions,
     CreateWebhook,
+    ExecuteWebhook,
     WebhookType,
 };
 use tokio::sync::Mutex;
+use tracing::error;
 
 use crate::serenity;
 
@@ -20,7 +22,31 @@ pub fn safe_mentions() -> CreateAllowedMentions {
     CreateAllowedMentions::new().all_users(true)
 }
 
-pub async fn get_or_create_webhook(
+/// sends as the given user thru our webhook, gives nothing back if it failed
+pub async fn send_as_user(
+    ctx: &serenity::Context,
+    channel_id: serenity::ChannelId,
+    user: &serenity::User,
+    content: String,
+    mentions: CreateAllowedMentions,
+) -> Option<serenity::Message> {
+    let webhook = get_or_create_webhook(ctx, channel_id).await?;
+    let builder = ExecuteWebhook::new()
+        .username(user.display_name())
+        .avatar_url(user.face())
+        .allowed_mentions(mentions)
+        .content(content);
+
+    match webhook.execute(ctx, true, builder).await {
+        Ok(sent) => sent,
+        Err(err) => {
+            error!("Failed to execute webhook: {err:?}");
+            None
+        },
+    }
+}
+
+async fn get_or_create_webhook(
     ctx: &serenity::Context,
     channel_id: serenity::ChannelId,
 ) -> Option<serenity::Webhook> {

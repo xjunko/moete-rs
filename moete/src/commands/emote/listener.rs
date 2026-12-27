@@ -3,10 +3,15 @@ use moete_core::regexes::{
     RE_EMOTE_CLEAN,
     RE_EMOTE_TYPED,
 };
-use serenity::all::{
-    CreateMessage,
-    ExecuteWebhook,
+use moete_discord::chat::{
+    MAX_LENGTH,
+    with_quote,
 };
+use moete_discord::webhook::{
+    safe_mentions,
+    send_as_user,
+};
+use serenity::all::CreateMessage;
 use tracing::{
     debug,
     error,
@@ -44,74 +49,87 @@ pub async fn on_message(
         return Ok(());
     }
 
-    let mut found_emote = false;
-    let mut words: Vec<String> =
-        message.content.split_whitespace().map(|s| s.to_string()).collect();
-
-    for word in &mut words {
-        if RE_EMOTE_TYPED.is_match(word) {
-            let clean = RE_EMOTE_CLEAN.replace_all(word, "").into_owned();
-            if let Some(emote) = data.emotes.lock().await.get(&clean) {
-                *word = emote.to_string();
-                found_emote = true;
-            }
-        }
+    // can't carry these over, so leave the message alone
+    if !message.attachments.is_empty() || !message.sticker_items.is_empty() {
+        return Ok(());
     }
 
-    if found_emote {
-        let user = message.author.clone();
-        let converted: String = words.join(" ");
+    let mut found_emote = false;
+    let mut converted = String::new();
 
-        // Failing to delete message is not a big deal
-        if let Err(err) = message.delete(&ctx.http).await {
-            error!("Failed to delete message: {err:?}");
-        }
+    // keeps the whitespace around so newlines survive
+    for part in message.content.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
 
-        // Try to send thru webhook, if failed, send thru text
-        if let Some(webhook) = moete_discord::webhook::get_or_create_webhook(
-            ctx,
-            message.channel_id,
-        )
-        .await
-        {
-            if let Err(err) = webhook
-                .execute(
-                    &ctx.http,
-                    true,
-                    ExecuteWebhook::new()
-                        .allowed_mentions(
-                            moete_discord::webhook::safe_mentions(),
-                        )
-                        .content(converted.clone())
-                        .username(user.display_name())
-                        .avatar_url(user.face()),
-                )
-                .await
-            {
-                error!("Failed to execute webhook: {err:?}");
-            } else {
-                return Ok(());
+        if RE_EMOTE_TYPED.is_match(word) {
+            let clean = RE_EMOTE_CLEAN.replace_all(word, "");
+            if let Some(emote) = data.emotes.lock().await.get(&clean) {
+                converted.push_str(&emote.to_string());
+                converted.push_str(&part[word.len()..]);
+                found_emote = true;
+                continue;
             }
         }
 
-        // Webhook failed, fallback to normal message
-        if let Err(err) = message
-            .channel_id
-            .send_message(
-                &ctx.http,
-                CreateMessage::new()
-                    .content(format!(
-                        "{} - {}",
-                        converted.clone(),
-                        user.display_name()
-                    ))
-                    .allowed_mentions(moete_discord::webhook::safe_mentions()),
-            )
-            .await
-        {
-            error!("Failed to send message: {err:?}");
-        }
+        converted.push_str(part);
+    }
+
+    if !found_emote || converted.chars().count() > MAX_LENGTH {
+        return Ok(());
+    }
+
+    let converted = with_quote(
+        converted,
+        message.referenced_message.as_deref(),
+        message.guild_id,
+    );
+
+    // only delete the original once the new one is actually out
+    if send_converted(ctx, message, converted).await
+        && let Err(err) = message.delete(&ctx.http).await
+    {
+        error!("Failed to delete message: {err:?}");
     }
 
     Ok(())
+}
+
+/// sends thru webhook, else as a normal message. returns true if any went out
+async fn send_converted(
+    ctx: &serenity::Context,
+    message: &serenity::Message,
+    converted: String,
+) -> bool {
+    let user = &message.author;
+
+    if send_as_user(
+        ctx,
+        message.channel_id,
+        user,
+        converted.clone(),
+        safe_mentions(),
+    )
+    .await
+    .is_some()
+    {
+        return true;
+    }
+
+    // webhook failed, fallback to normal message
+    match message
+        .channel_id
+        .send_message(
+            &ctx.http,
+            CreateMessage::new()
+                .content(format!("{} - {}", converted, user.display_name()))
+                .allowed_mentions(safe_mentions()),
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(err) => {
+            error!("Failed to send message: {err:?}");
+            false
+        },
+    }
 }

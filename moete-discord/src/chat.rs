@@ -7,9 +7,15 @@ use moete_core::regexes::{
     RE_MENTION,
     RE_URL,
 };
-use serenity::model::id::ChannelId;
+use serenity::model::id::{
+    ChannelId,
+    GuildId,
+};
 
 use crate::serenity;
+
+/// discord's message limit
+pub const MAX_LENGTH: usize = 2000;
 
 /// Strips the quote prefix from a message, if it exists.
 pub fn strip_quote(text: &str) -> &str {
@@ -18,6 +24,39 @@ pub fn strip_quote(text: &str) -> &str {
     } else {
         text
     }
+}
+
+/// makes the fake reply header, `strip_quote` has to match this
+pub fn quote_header(message: &Message, guild_id: Option<GuildId>) -> String {
+    let content = strip_quote(&message.content);
+    let snippet: String = clean(content, 300)
+        .unwrap_or_else(|| {
+            RE_MENTION.replace_all(content, "@someone").into_owned()
+        })
+        .replace('\n', " ")
+        .chars()
+        .take(60)
+        .collect();
+
+    // replied messages don't carry a guild id, so the caller has to give it
+    format!(
+        "-# ↪ [**{}**]({}): {}",
+        message.author.name,
+        message.id.link(message.channel_id, guild_id),
+        snippet
+    )
+}
+
+/// webhooks can't reply, so fake it with a header. skipped if it doesn't fit
+pub fn with_quote(
+    content: String,
+    replied: Option<&Message>,
+    guild_id: Option<GuildId>,
+) -> String {
+    let Some(replied) = replied else { return content };
+
+    let quoted = format!("{}\n{}", quote_header(replied, guild_id), content);
+    if quoted.chars().count() > MAX_LENGTH { content } else { quoted }
 }
 
 /// Cleans a message by removing URLs, mentions, and emojis, and truncating it to N characters.

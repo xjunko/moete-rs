@@ -6,10 +6,7 @@ use moete_core::{
 };
 use poise::CreateReply;
 use rand::Rng;
-use serenity::all::{
-    ExecuteWebhook,
-    UserId,
-};
+use serenity::all::UserId;
 use sqlx::postgres;
 use tracing::info;
 
@@ -219,27 +216,15 @@ pub async fn markov(
                     .to_string(),
             );
 
-            if let Ok(user) = UserId::new(user_id).to_user(ctx.http()).await
-                && let Some(webhook) =
-                    moete_discord::webhook::get_or_create_webhook(
-                        ctx.serenity_context(),
-                        ctx.channel_id(),
-                    )
-                    .await
-            {
-                let _ = webhook
-                    .execute(
-                        ctx.serenity_context(),
-                        true,
-                        ExecuteWebhook::new()
-                            .allowed_mentions(
-                                moete_discord::webhook::safe_mentions(),
-                            )
-                            .username(user.display_name())
-                            .avatar_url(user.face())
-                            .content(content),
-                    )
-                    .await;
+            if let Ok(user) = UserId::new(user_id).to_user(ctx.http()).await {
+                moete_discord::webhook::send_as_user(
+                    ctx.serenity_context(),
+                    ctx.channel_id(),
+                    &user,
+                    content,
+                    moete_discord::webhook::safe_mentions(),
+                )
+                .await;
             }
         } else {
             // Show everyone's stats on error.
