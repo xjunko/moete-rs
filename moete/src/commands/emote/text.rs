@@ -7,6 +7,7 @@ use moete_discord::chat::{
     with_quote,
 };
 use moete_discord::webhook::{
+    remember_repost,
     safe_mentions,
     send_as_user,
 };
@@ -39,7 +40,8 @@ async fn send_message(
         msg,
         original.and_then(|m| m.referenced_message.as_deref()),
         ctx.guild_id(),
-    );
+    )
+    .await;
 
     let sent = send_as_user(
         ctx.serenity_context(),
@@ -50,8 +52,10 @@ async fn send_message(
     )
     .await;
 
-    // Fallback to normal message if webhook fails
-    if sent.is_none() {
+    if let Some(sent) = sent {
+        remember_repost(original.map(|m| m.id), sent.id, &who).await;
+    } else {
+        // Fallback to normal message if webhook fails
         ctx.send(
             CreateReply::default()
                 .content(format!("{} - {}", msg, ctx.author().display_name()))

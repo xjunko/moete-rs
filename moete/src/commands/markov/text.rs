@@ -6,11 +6,24 @@ use moete_core::{
 };
 use poise::CreateReply;
 use rand::Rng;
-use serenity::all::UserId;
+use serenity::all::{
+    ChannelId,
+    Message,
+    UserId,
+};
 use sqlx::postgres;
 use tracing::info;
 
-use super::PERSONAS;
+use super::llm::{
+    self,
+    Outcome,
+};
+use super::{
+    PERSONAS,
+    persona_index,
+    post_as,
+};
+use crate::serenity;
 
 const OPTIMAL_AMOUNT_MESSAGES: usize = 1 << 16;
 
@@ -122,6 +135,27 @@ pub async fn generate(
     Some((result, user_id))
 }
 
+/// generates and posts as the persona, for when the LLM isn't available
+pub async fn post_generated(
+    ctx: &serenity::Context,
+    database: &Arc<postgres::PgPool>,
+    channel_id: ChannelId,
+    persona_id: u64,
+    starter: Option<String>,
+    replied: Option<&Message>,
+) {
+    if let Some(picked) = persona_index(persona_id)
+        && let Some((Some(content), _)) =
+            generate(picked, starter, database).await
+    {
+        let guild_id = replied.and_then(|m| m.guild_id);
+        let content =
+            moete_discord::chat::with_quote(content, replied, guild_id).await;
+        let mentions = moete_discord::webhook::safe_mentions();
+        post_as(ctx, channel_id, persona_id, content, mentions).await;
+    }
+}
+
 /// Generates a random text based on the user's messages.
 #[allow(clippy::collapsible_if)]
 #[poise::command(
@@ -167,40 +201,22 @@ pub async fn markov(
         if let Some(picked) = picked
             && let Some(user_id) = get_user_id_from_index(picked)
         {
-            let serenity_ctx = ctx.serenity_context();
             let before = match ctx {
                 poise::Context::Prefix(prefix) => Some(prefix.msg.id),
                 poise::Context::Application(_) => None,
             };
 
             // attempt to reply with our own LLM impl
-            if let Some(history) = super::llm::context_before(
-                serenity_ctx,
+            let outcome = llm::respond(
+                ctx.serenity_context(),
+                state,
                 ctx.channel_id(),
+                user_id,
+                None,
                 before,
             )
-            .await
-                && super::persona_name(user_id).is_some()
-                && let Some(lines) = super::llm::ask(
-                    &state.config.services.llm_url,
-                    &state.config.services.llm_api_key,
-                    user_id,
-                    &moete_discord::chat::channel_name_for(
-                        serenity_ctx,
-                        ctx.channel_id(),
-                    ),
-                    &history,
-                )
-                .await
-            {
-                super::llm::send_reply(
-                    serenity_ctx,
-                    ctx.channel_id(),
-                    user_id,
-                    None,
-                    lines,
-                )
-                .await?;
+            .await;
+            if outcome == Outcome::Sent {
                 return Ok(());
             }
         }
@@ -216,16 +232,14 @@ pub async fn markov(
                     .to_string(),
             );
 
-            if let Ok(user) = UserId::new(user_id).to_user(ctx.http()).await {
-                moete_discord::webhook::send_as_user(
-                    ctx.serenity_context(),
-                    ctx.channel_id(),
-                    &user,
-                    content,
-                    moete_discord::webhook::safe_mentions(),
-                )
-                .await;
-            }
+            post_as(
+                ctx.serenity_context(),
+                ctx.channel_id(),
+                user_id,
+                content,
+                moete_discord::webhook::safe_mentions(),
+            )
+            .await;
         } else {
             // Show everyone's stats on error.
             let mut available_users = Vec::new();

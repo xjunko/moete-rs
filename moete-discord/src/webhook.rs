@@ -10,12 +10,42 @@ use serenity::all::{
 use tokio::sync::Mutex;
 use tracing::error;
 
+use crate::recent::Recent;
 use crate::serenity;
 
 // cache
 // as much as i like to avoid global state, this is the easiest way to cache webhooks
 static CACHE: Lazy<Mutex<HashMap<serenity::ChannelId, serenity::Webhook>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+// messages we resent for someone, with their id and name
+static REPOST_AUTHORS: Lazy<Mutex<Recent<(u64, String)>>> =
+    Lazy::new(|| Mutex::new(Recent::default()));
+
+// deleted message -> the one we sent in its place
+static REPOSTS: Lazy<Mutex<Recent<serenity::MessageId>>> =
+    Lazy::new(|| Mutex::new(Recent::default()));
+
+/// call this after resending someone's message, so we know who said it
+pub async fn remember_repost(
+    original: Option<serenity::MessageId>,
+    sent: serenity::MessageId,
+    author: &serenity::User,
+) {
+    let name = author.display_name().to_string();
+    REPOST_AUTHORS.lock().await.insert(sent.get(), (author.id.get(), name));
+    if let Some(original) = original {
+        REPOSTS.lock().await.insert(original.get(), sent);
+    }
+}
+
+pub async fn repost_author(id: serenity::MessageId) -> Option<(u64, String)> {
+    REPOST_AUTHORS.lock().await.get(id.get()).cloned()
+}
+
+pub async fn repost_of(id: serenity::MessageId) -> Option<serenity::MessageId> {
+    REPOSTS.lock().await.get(id.get()).copied()
+}
 
 /// only user pings go through, @everyone and roles are just for show
 pub fn safe_mentions() -> CreateAllowedMentions {

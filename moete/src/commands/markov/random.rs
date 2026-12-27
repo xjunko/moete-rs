@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
-use ::serenity::all::GetMessages;
 use moete_core::MoeteError;
+use moete_discord::chat::{
+    clean,
+    recent_history,
+};
 use once_cell::sync::Lazy;
 use rand::seq::{
     IndexedRandom,
@@ -13,9 +16,14 @@ use rand::{
 };
 use serenity::all::ChannelId;
 use tokio::sync::Mutex;
+use tracing::error;
 
-use super::PERSONAS;
-use super::text::generate;
+use super::llm::{
+    self,
+    Outcome,
+};
+use super::persona_name;
+use super::text::post_generated;
 use crate::serenity;
 
 const RATE: f32 = 0.05; // 5% 
@@ -47,113 +55,68 @@ pub async fn on_message(
         *counter = 0; // reset after hitting the threshold.
     }
 
-    if random::<f32>() < RATE
-        && let Some(guild_id) = message.guild_id
-        && let Some(database) = data.database.as_ref()
-    {
-        let mut avail_members = Vec::new();
-
-        // check if any of our whitelisted member are in this server.
-        for member in guild_id.members(ctx.http.clone(), None, None).await? {
-            if PERSONAS.iter().any(|(id, _)| *id == u64::from(member.user.id)) {
-                avail_members.push(member.user.id);
+    if random::<f32>() < RATE {
+        // this can take a while, don't make the other listeners wait for it
+        let (ctx, message, data) = (ctx.clone(), message.clone(), data.clone());
+        tokio::spawn(async move {
+            if let Err(err) = chime_in(&ctx, &message, &data).await {
+                error!("Failed to send a random message: {err:?}");
             }
-        }
+        });
+    }
 
-        // no available members, skip.
-        if avail_members.is_empty() {
-            return Ok(());
-        }
+    Ok(())
+}
 
-        // pick any recent messages and use that to seed the generation.
-        // also somewhat expensive on the API side, we might get rate limited here.
-        let seed_word = if let Ok(mut recent_messages) = message
-            .channel_id
-            .messages(
-                ctx.http.clone(),
-                GetMessages::new().before(message.id).limit(25),
-            )
-            .await
-        {
-            let mut rng = rand::rng();
-            recent_messages.shuffle(&mut rng);
+/// picks a random word from the recent messages to start with.
+async fn pick_seed_word(
+    ctx: &serenity::Context,
+    message: &serenity::Message,
+) -> Option<String> {
+    let mut recent =
+        recent_history(ctx, message.channel_id, Some(message.id), 25).await;
+    let mut rng = rng();
+    recent.shuffle(&mut rng);
 
-            recent_messages
-                .into_iter()
-                .find(|m| !m.author.bot && !m.content.is_empty())
-                .and_then(|m| {
-                    let words: Vec<&str> =
-                        m.content.split_whitespace().collect();
-                    words.choose(&mut rng).map(|s| s.to_string())
-                })
-        } else {
-            None
-        };
+    let seed =
+        recent.iter().find(|m| !m.author.bot && !m.content.is_empty())?;
+    let words: Vec<&str> = seed.content.split_whitespace().collect();
+    words.choose(&mut rng).map(|s| s.to_string())
+}
 
-        // start generating based on the available members.
-        let target_member = {
-            let mut rng = rng();
-            avail_members
-                .choose(&mut rng)
-                .unwrap_or(avail_members.first().unwrap()) // the unwraps are safe due to the is_empty check above.
-        };
+/// answers the message as a random persona from this server.
+async fn chime_in(
+    ctx: &serenity::Context,
+    message: &serenity::Message,
+    data: &moete_core::State,
+) -> Result<(), MoeteError> {
+    let Some(guild_id) = message.guild_id else { return Ok(()) };
+    let Some(database) = data.database.as_ref() else { return Ok(()) };
 
-        //  try the llm first, else use markov.
-        if super::persona_name(target_member.get()).is_some() {
-            let history = moete_discord::chat::recent_history_until(
-                ctx,
-                message.channel_id,
-                message,
-            )
-            .await;
-            let channel =
-                moete_discord::chat::channel_name_for(ctx, message.channel_id);
-            if let Some(lines) = super::llm::ask(
-                &data.config.services.llm_url,
-                &data.config.services.llm_api_key,
-                target_member.get(),
-                &channel,
-                &history,
-            )
-            .await
-            {
-                super::llm::send_reply(
-                    ctx,
-                    message.channel_id,
-                    target_member.get(),
-                    Some(message),
-                    lines,
-                )
-                .await?;
-                return Ok(());
-            }
-        }
+    // don't bother with commands, links and such.
+    if clean(&message.content, 300).is_none() {
+        return Ok(());
+    }
 
-        let picked_option = PERSONAS
-            .iter()
-            .position(|(id, _)| *id == target_member.get())
-            .map(|idx| idx as i32 + 1); // offset by one since generate uses 1-based index.
+    // check if any of our whitelisted member are in this server.
+    let personas: Vec<u64> = guild_id
+        .members(ctx.http.clone(), None, None)
+        .await?
+        .iter()
+        .map(|member| member.user.id.get())
+        .filter(|id| persona_name(*id).is_some())
+        .collect();
+    let Some(persona) = personas.choose(&mut rng()).copied() else {
+        return Ok(());
+    };
 
-        // honestly, should never happen, but you'll never know.
-        let Some(picked_option) = picked_option else {
-            return Ok(());
-        };
-
-        // safe to assume we can generate now.
-        if let Some((content, _)) =
-            generate(picked_option, seed_word, database).await
-            && let Some(content) = content
-            && let Ok(user) = target_member.to_user(ctx.http.clone()).await
-        {
-            moete_discord::webhook::send_as_user(
-                ctx,
-                message.channel_id,
-                &user,
-                content,
-                moete_discord::webhook::safe_mentions(),
-            )
-            .await;
-        }
+    //  try the llm first, else use markov.
+    let channel_id = message.channel_id;
+    let outcome =
+        llm::respond(ctx, data, channel_id, persona, Some(message), None).await;
+    if outcome == Outcome::Failed {
+        let seed = pick_seed_word(ctx, message).await;
+        post_generated(ctx, database, channel_id, persona, seed, None).await;
     }
 
     Ok(())

@@ -8,6 +8,7 @@ use moete_discord::chat::{
     with_quote,
 };
 use moete_discord::webhook::{
+    remember_repost,
     safe_mentions,
     send_as_user,
 };
@@ -82,7 +83,8 @@ pub async fn on_message(
         converted,
         message.referenced_message.as_deref(),
         message.guild_id,
-    );
+    )
+    .await;
 
     // only delete the original once the new one is actually out
     if send_converted(ctx, message, converted).await
@@ -102,7 +104,7 @@ async fn send_converted(
 ) -> bool {
     let user = &message.author;
 
-    if send_as_user(
+    if let Some(sent) = send_as_user(
         ctx,
         message.channel_id,
         user,
@@ -110,8 +112,8 @@ async fn send_converted(
         safe_mentions(),
     )
     .await
-    .is_some()
     {
+        remember_repost(Some(message.id), sent.id, user).await;
         return true;
     }
 

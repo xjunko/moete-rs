@@ -16,11 +16,12 @@ pub static RE_EMOTE_CLEAN: Lazy<Regex> =
 
 // discord
 pub static RE_MENTION: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"<(@[!&]?|#)\d+>").unwrap());
+    Lazy::new(|| Regex::new(r"<(@[!&]?|#)(\d+)>").unwrap());
 
 pub static RE_EMOJI: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"<a?:(\w+):\d+>").unwrap()); // TODO: do we really need to duplicate this?
 
+// : and # are also used in normal messages, so only catch markov there
 pub static RE_COMMAND: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(?:[!?.$;/~%&+=-]{1,2}[a-z]|(?:t!|k!|pls |p )\S)").unwrap()
+    Regex::new(r"(?i)^(?:[!?.$;/~%&+=-]{1,2}[a-z]|(?:t!|k!|e!|e#|pls |p )\S|[:#](?:markov|deep)\b)").unwrap()
 });

@@ -11,6 +11,7 @@ use serenity::model::id::{
     ChannelId,
     GuildId,
 };
+use unicode_normalization::UnicodeNormalization;
 
 use crate::serenity;
 
@@ -27,7 +28,7 @@ pub fn strip_quote(text: &str) -> &str {
 }
 
 /// makes the fake reply header, `strip_quote` has to match this
-pub fn quote_header(message: &Message, guild_id: Option<GuildId>) -> String {
+async fn quote_header(message: &Message, guild_id: Option<GuildId>) -> String {
     let content = strip_quote(&message.content);
     let snippet: String = clean(content, 300)
         .unwrap_or_else(|| {
@@ -38,24 +39,28 @@ pub fn quote_header(message: &Message, guild_id: Option<GuildId>) -> String {
         .take(60)
         .collect();
 
+    // the original is gone if we resent it, link to the new one
+    let id = crate::webhook::repost_of(message.id).await.unwrap_or(message.id);
+
     // replied messages don't carry a guild id, so the caller has to give it
     format!(
         "-# ↪ [**{}**]({}): {}",
         message.author.name,
-        message.id.link(message.channel_id, guild_id),
+        id.link(message.channel_id, guild_id),
         snippet
     )
 }
 
 /// webhooks can't reply, so fake it with a header. skipped if it doesn't fit
-pub fn with_quote(
+pub async fn with_quote(
     content: String,
     replied: Option<&Message>,
     guild_id: Option<GuildId>,
 ) -> String {
     let Some(replied) = replied else { return content };
 
-    let quoted = format!("{}\n{}", quote_header(replied, guild_id), content);
+    let header = quote_header(replied, guild_id).await;
+    let quoted = format!("{}\n{}", header, content);
     if quoted.chars().count() > MAX_LENGTH { content } else { quoted }
 }
 
@@ -64,12 +69,22 @@ pub fn clean(text: &str, max_chars: usize) -> Option<String> {
     if RE_COMMAND.is_match(text) {
         return None;
     }
+    clean_text(text, max_chars, |_| None)
+}
+
+/// same as `clean` but keeps commands, and can turn mentions into names
+pub fn clean_text(
+    text: &str,
+    max_chars: usize,
+    name_of: impl Fn(u64) -> Option<String>,
+) -> Option<String> {
     let text = RE_URL.replace_all(text, "");
     let text = RE_MENTION.replace_all(&text, |c: &regex::Captures| {
         if &c[1] == "#" {
             "#channel".to_string()
         } else {
-            "@someone".to_string()
+            let name = c[2].parse().ok().and_then(&name_of);
+            format!("@{}", name.as_deref().unwrap_or("someone"))
         }
     });
     let text = RE_EMOJI.replace_all(&text, ":$1:");
@@ -80,21 +95,39 @@ pub fn clean(text: &str, max_chars: usize) -> Option<String> {
     Some(text.chars().take(max_chars).collect())
 }
 
-/// Converts a raw string into a valid channel name by lowercasing it and replacing invalid characters with hyphens.
+/// turns a channel name into plain text, fancy fonts and emojis included
 pub fn channel_name(raw: &str) -> String {
-    let s: String =
-        raw.chars()
-            .flat_map(|c| c.to_lowercase())
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-    let s = s.trim_matches(|c| c == '-' || c == '_');
-    if s.is_empty() { "chat".to_string() } else { s.to_string() }
+    let mut name = String::new();
+    let mut in_gap = false;
+    for c in raw.nfkc().flat_map(char::to_lowercase) {
+        let is_valid = c.is_alphanumeric() || c == '-' || c == '_';
+        if is_valid {
+            name.push(c);
+        } else if !in_gap {
+            name.push('-');
+        }
+        in_gap = !is_valid;
+    }
+
+    let name = name.trim_matches(['-', '_']);
+    if name.is_empty() { "chat".to_string() } else { name.to_string() }
+}
+
+/// makes a display name safe to use as `Name: text`
+pub fn tidy_name(raw: &str) -> Option<String> {
+    let name: String = raw
+        .nfkc()
+        .map(|c| if ":/@#`*|<>\\".contains(c) { ' ' } else { c })
+        .collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(32).collect();
+    let name = name.trim();
+
+    if name.chars().any(char::is_alphanumeric) {
+        Some(name.to_string())
+    } else {
+        None
+    }
 }
 
 #[allow(deprecated)]
@@ -109,27 +142,19 @@ pub fn channel_name_for(
         .unwrap_or_else(|| "chat".to_string())
 }
 
-/// Fetches the recent message history from a channel before a given message ID.
+/// gets the last messages in a channel, oldest first
 pub async fn recent_history(
     ctx: &serenity::Context,
     channel_id: ChannelId,
-    before: MessageId,
+    before: Option<MessageId>,
     limit: u8,
 ) -> Vec<Message> {
-    channel_id
-        .messages(&ctx.http, GetMessages::new().before(before).limit(limit))
-        .await
-        .unwrap_or_default()
-}
-
-/// Fetch the recent channel history and end it with `target`.
-pub async fn recent_history_until(
-    ctx: &serenity::Context,
-    channel_id: ChannelId,
-    target: &Message,
-) -> Vec<Message> {
-    let mut h = recent_history(ctx, channel_id, target.id, 30).await;
-    h.reverse(); // API returns newest first
-    h.push(target.clone());
-    h
+    let mut builder = GetMessages::new().limit(limit);
+    if let Some(before) = before {
+        builder = builder.before(before);
+    }
+    let mut history =
+        channel_id.messages(&ctx.http, builder).await.unwrap_or_default();
+    history.reverse(); // API returns newest first
+    history
 }

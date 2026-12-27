@@ -1,7 +1,20 @@
+use moete_discord::recent::Recent;
+use once_cell::sync::Lazy;
+use serenity::all::{
+    ChannelId,
+    CreateAllowedMentions,
+    MessageId,
+    UserId,
+};
+use tokio::sync::Mutex;
+
+use crate::serenity;
+
 pub mod listener;
 
 mod learn;
 mod llm;
+mod prompt;
 mod random;
 mod text;
 
@@ -43,6 +56,41 @@ fn persona_id(word: &str) -> Option<u64> {
         .iter()
         .find(|(_, name)| name.eq_ignore_ascii_case(word))
         .map(|(uid, _)| *uid)
+}
+
+/// 1-based, same as what the users type
+fn persona_index(id: u64) -> Option<i32> {
+    PERSONAS.iter().position(|(uid, _)| *uid == id).map(|i| i as i32 + 1)
+}
+
+// message id -> persona that "said" it
+static PERSONA_MESSAGES: Lazy<Mutex<Recent<u64>>> =
+    Lazy::new(|| Mutex::new(Recent::default()));
+
+async fn persona_of_message(id: MessageId) -> Option<u64> {
+    PERSONA_MESSAGES.lock().await.get(id.get()).copied()
+}
+
+/// posts as the persona and remembers it, so people can reply to it
+async fn post_as(
+    ctx: &serenity::Context,
+    channel_id: ChannelId,
+    persona_id: u64,
+    content: String,
+    mentions: CreateAllowedMentions,
+) -> bool {
+    let Ok(user) = UserId::new(persona_id).to_user(ctx).await else {
+        return false;
+    };
+    let Some(sent) = moete_discord::webhook::send_as_user(
+        ctx, channel_id, &user, content, mentions,
+    )
+    .await
+    else {
+        return false;
+    };
+    PERSONA_MESSAGES.lock().await.insert(sent.id.get(), persona_id);
+    true
 }
 
 const COMMON_BOT_PREFIXES: &[&str] = &[

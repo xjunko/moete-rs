@@ -2480,6 +2480,7 @@ dependencies = [
  "serenity",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

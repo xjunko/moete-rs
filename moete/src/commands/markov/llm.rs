@@ -1,69 +1,168 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use moete_core::MoeteError;
 use moete_discord::chat::{
-    channel_name_for,
-    clean,
-    quote_header,
-    recent_history_until,
-    strip_quote,
+    recent_history,
+    with_quote,
 };
 use once_cell::sync::Lazy;
 use rand::seq::IndexedRandom;
 use serenity::all::{
     ChannelId,
     CreateAllowedMentions,
-    GetMessages,
+    GuildId,
     Message,
     MessageId,
-    UserId,
 };
 use tokio::sync::Mutex;
 use tracing::{
-    info,
+    debug,
     warn,
 };
 
-use crate::commands::markov::{
+use super::prompt::{
+    self,
+    Prompt,
+};
+use super::{
     persona_id,
     persona_name,
+    persona_of_message,
+    post_as,
 };
 use crate::serenity;
 
 const RANDOM_PERSONA_CAMEOS: f32 = 0.01;
+const HISTORY: u8 = 50;
+const MAX_REPLY_LINES: usize = 6;
 
+static CLIENT: Lazy<reqwest::Client> = Lazy::new(reqwest::Client::new);
+
+// the server only does one at a time anyway
 static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
-static MESSAGES: Lazy<Mutex<HashMap<u64, u64>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+static BUSY: Lazy<std::sync::Mutex<HashSet<ChannelId>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashSet::new()));
 
-/// Recent history for a command, ending on the last usable human message.
-pub async fn context_before(
-    ctx: &serenity::Context,
-    channel_id: ChannelId,
-    before: Option<MessageId>,
-) -> Option<Vec<Message>> {
-    let mut builder = GetMessages::new().limit(30);
-    if let Some(id) = before {
-        builder = builder.before(id);
-    }
-    let mut h = channel_id.messages(&ctx.http, builder).await.ok()?;
-    h.reverse();
-    while h.last().is_some_and(|m| {
-        m.author.bot
-            || m.webhook_id.is_some()
-            || clean(&m.content, 300).is_none()
-    }) {
-        h.pop();
-    }
-    if h.is_empty() { None } else { Some(h) }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Sent,
+    /// nothing to answer, or the channel is already waiting for one
+    Skipped,
+    Failed,
 }
 
-// Pick other random persona, if possible else just fallback to the original persona.
+/// one reply per channel at a time, frees itself on drop
+struct BusyChannel(ChannelId);
+
+impl BusyChannel {
+    fn claim(channel_id: ChannelId) -> Option<Self> {
+        let is_free = BUSY.lock().unwrap().insert(channel_id);
+        is_free.then(|| Self(channel_id))
+    }
+}
+
+impl Drop for BusyChannel {
+    fn drop(&mut self) { BUSY.lock().unwrap().remove(&self.0); }
+}
+
+/// asks the model, gives back the lines to send
+async fn complete(
+    url: &str,
+    api_key: &str,
+    prompt: &Prompt,
+) -> Option<Vec<String>> {
+    let mut req = CLIENT
+        .post(format!("{}/v1/chat/completions", url.trim_end_matches('/')))
+        .timeout(Duration::from_secs(60))
+        .json(&serde_json::json!({
+            "messages": [
+                { "role": "system", "content": prompt.system },
+                { "role": "user", "content": prompt.context }
+            ],
+            "temperature": 0.9,
+            "min_p": 0.05,
+            "max_tokens": 80
+        }));
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+
+    let res = req.send().await.and_then(|res| res.error_for_status());
+    let data: serde_json::Value = match res {
+        Ok(res) => res.json().await.ok()?,
+        Err(err) => {
+            warn!("LLM request failed: {err}");
+            return None;
+        },
+    };
+
+    let lines: Vec<String> = data["choices"][0]["message"]["content"]
+        .as_str()?
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .take(MAX_REPLY_LINES)
+        .collect();
+    if lines.is_empty() { None } else { Some(lines) }
+}
+
+/// replies as the persona. answers `target` if there's one, else whatever was
+/// said last before `before`
+pub async fn respond(
+    ctx: &serenity::Context,
+    data: &moete_core::State,
+    channel_id: ChannelId,
+    persona_id: u64,
+    target: Option<&Message>,
+    before: Option<MessageId>,
+) -> Outcome {
+    let services = &data.config.services;
+    if services.llm_url.is_empty() {
+        return Outcome::Failed;
+    }
+    let Some(_busy) = BusyChannel::claim(channel_id) else {
+        return Outcome::Skipped;
+    };
+
+    let lines = {
+        let _guard = LOCK.lock().await;
+
+        // has to be after the lock, else it's outdated by the time it's our turn
+        let before = target.map(|m| m.id).or(before);
+        let history = recent_history(ctx, channel_id, before, HISTORY).await;
+        let Some(prompt) =
+            prompt::build(ctx, channel_id, persona_id, &history, target).await
+        else {
+            return Outcome::Skipped;
+        };
+        debug!("LLM prompt: {}\n{}", prompt.system, prompt.context);
+
+        complete(&services.llm_url, &services.llm_api_key, &prompt).await
+    };
+    let Some(lines) = lines else { return Outcome::Failed };
+
+    for (i, line) in lines.into_iter().enumerate() {
+        let content = if i == 0 {
+            with_quote(line, target, target.and_then(|m| m.guild_id)).await
+        } else {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            line
+        };
+
+        let mentions = CreateAllowedMentions::new();
+        if !post_as(ctx, channel_id, persona_id, content, mentions).await {
+            return if i == 0 { Outcome::Failed } else { Outcome::Sent };
+        }
+    }
+    Outcome::Sent
+}
+
+/// picks some other persona, falls back to the original if there's none
 async fn pick_diff_persona(
     ctx: &serenity::Context,
-    guild_id: ::serenity::all::GuildId,
+    guild_id: GuildId,
     reply_to_persona: u64,
     author_id: u64,
 ) -> u64 {
@@ -83,7 +182,7 @@ async fn pick_diff_persona(
     candidates.choose(&mut rand::rng()).copied().unwrap_or(reply_to_persona)
 }
 
-/// If the bot is mentioned, check if a persona name is mentioned too.
+/// if the bot is mentioned, check if a persona name is in there too
 fn mentioned_persona(
     ctx: &serenity::Context,
     message: &serenity::Message,
@@ -99,189 +198,12 @@ fn mentioned_persona(
         .find_map(persona_id)
 }
 
-fn history_speaker(author_id: u64, target_persona_id: u64) -> &'static str {
-    if author_id == target_persona_id {
-        "Someone"
-    } else {
-        persona_name(author_id).unwrap_or("Someone")
-    }
-}
-
-/// Build the two-message prompt and ask the model. Returns reply lines.
-pub async fn ask(
-    url: &str,
-    api_key: &str,
-    persona_id: u64,
-    channel: &str,
-    history: &[Message],
-) -> Option<Vec<String>> {
-    if url.is_empty() {
-        return None;
-    }
-    let persona = persona_name(persona_id)?;
-
-    // (speaker name, lines, last timestamp)
-    let mut turns: Vec<(String, Vec<String>, i64)> = Vec::new();
-    {
-        let sent = MESSAGES.lock().await;
-        for m in history {
-            let (name, raw) = if let Some(uid) = sent.get(&m.id.get()) {
-                (persona_name(*uid)?, strip_quote(&m.content))
-            } else if m.author.bot || m.webhook_id.is_some() {
-                // Other bots/webhooks, or our own unmapped old messages:
-                // ignore so we never feed Discord noise to the model.
-                continue;
-            } else {
-                (
-                    history_speaker(m.author.id.get(), persona_id),
-                    m.content.as_str(),
-                )
-            };
-            let Some(text) = clean(raw, 300) else { continue };
-            let ts = m.timestamp.unix_timestamp();
-            let is_someone = name == "Someone";
-            let join = turns.last().is_some_and(|(last_name, lines, end)| {
-                last_name == name
-                    && !is_someone
-                    && lines.len() < 4
-                    && ts.saturating_sub(*end) <= 300
-                    && m.message_reference.is_none()
-            });
-            if join {
-                let last = turns.last_mut().unwrap();
-                last.1.push(text);
-                last.2 = ts;
-            } else {
-                turns.push((name.to_string(), vec![text], ts));
-            }
-        }
-    }
-    if turns.is_empty() {
-        return None;
-    }
-
-    // Max 2 Someone turns, but always keep the target (last) turn.
-    let last_idx = turns.len() - 1;
-    let mut someone = 0;
-    let mut keep = vec![true; turns.len()];
-    for i in (0..turns.len()).rev() {
-        if turns[i].0 == "Someone" && i != last_idx {
-            someone += 1;
-            if someone > 2 {
-                keep[i] = false;
-            }
-        }
-    }
-    let turns: Vec<_> = turns
-        .into_iter()
-        .zip(keep)
-        .filter(|(_, k)| *k)
-        .map(|(t, _)| t)
-        .collect();
-
-    // Last 6 turns, oldest first.
-    let context = turns
-        .iter()
-        .rev()
-        .take(6)
-        .rev()
-        .map(|(name, lines, _)| format!("{name}: {}", lines.join(" / ")))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    info!("context: {}", context);
-
-    let mut req = reqwest::Client::new()
-        .post(format!("{}/v1/chat/completions", url.trim_end_matches('/')))
-        .timeout(Duration::from_secs(60))
-        .json(&serde_json::json!({
-            "messages": [
-                { "role": "system", "content": format!("You are {persona}, chatting with friends in #{channel}.") },
-                { "role": "user", "content": context }
-            ],
-            "temperature": 0.9,
-            "min_p": 0.05,
-            "max_tokens": 80
-        }));
-    if !api_key.is_empty() {
-        req = req.bearer_auth(api_key);
-    }
-
-    let _guard = LOCK.lock().await;
-    let res = match req.send().await {
-        Ok(r) => match r.error_for_status() {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("LLM API error: {e}");
-                return None;
-            },
-        },
-        Err(e) => {
-            warn!("LLM request failed: {e}");
-            return None;
-        },
-    };
-    let data: serde_json::Value = res.json().await.ok()?;
-    let content = data["choices"][0]["message"]["content"].as_str()?;
-    let lines: Vec<String> = content
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .take(6)
-        .collect();
-    if lines.is_empty() { None } else { Some(lines) }
-}
-
-/// Post reply lines as the persona via the existing webhook.
-pub async fn send_reply(
-    ctx: &serenity::Context,
-    channel_id: ChannelId,
-    persona_id: u64,
-    reply_to: Option<&Message>,
-    lines: Vec<String>,
-) -> Result<(), MoeteError> {
-    let Ok(user) = UserId::new(persona_id).to_user(&ctx.http).await else {
-        return Ok(());
-    };
-
-    let header = reply_to.map(|m| quote_header(m, m.guild_id));
-
-    for (i, line) in lines.iter().enumerate() {
-        let content = if i == 0 && header.is_some() {
-            format!("{}\n{line}", header.as_deref().unwrap_or(""))
-        } else {
-            line.clone()
-        };
-        let Some(sent) = moete_discord::webhook::send_as_user(
-            ctx,
-            channel_id,
-            &user,
-            content,
-            CreateAllowedMentions::new(),
-        )
-        .await
-        else {
-            return Ok(());
-        };
-        MESSAGES.lock().await.insert(sent.id.get(), persona_id);
-
-        if i + 1 < lines.len() {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-        }
-    }
-    Ok(())
-}
-
-/// Called for every non-bot, non-webhook message.
+/// answers replies to a persona, and mentions with a persona name in it
 pub async fn on_message(
     ctx: &serenity::Context,
     message: &serenity::Message,
     data: &moete_core::State,
 ) -> Result<(), MoeteError> {
-    if message.author.bot || message.webhook_id.is_some() {
-        return Ok(());
-    }
-
     let Some(guild_id) = message.guild_id else { return Ok(()) };
     let Some(database) = data.database.as_ref() else { return Ok(()) };
 
@@ -293,13 +215,11 @@ pub async fn on_message(
     }
 
     // are they replying to us?
-    let replied_persona = if let Some(reply_id) =
-        message.message_reference.as_ref().and_then(|r| r.message_id)
-    {
-        MESSAGES.lock().await.get(&reply_id.get()).copied()
-    } else {
-        None
-    };
+    let replied_persona =
+        match message.message_reference.as_ref().and_then(|r| r.message_id) {
+            Some(id) => persona_of_message(id).await,
+            None => None,
+        };
 
     // are they mentioning the bot + a persona name?
     let persona = if let Some(original) = replied_persona {
@@ -316,20 +236,27 @@ pub async fn on_message(
         return Ok(());
     };
 
-    let history = recent_history_until(ctx, message.channel_id, message).await;
-    let channel = channel_name_for(ctx, message.channel_id);
+    // this can take a while, don't make the other listeners wait for it
+    let (ctx, message, data) = (ctx.clone(), message.clone(), data.clone());
+    let database = database.clone();
+    tokio::spawn(async move {
+        let channel_id = message.channel_id;
+        let outcome =
+            respond(&ctx, &data, channel_id, persona, Some(&message), None)
+                .await;
 
-    if let Some(lines) = ask(
-        &data.config.services.llm_url,
-        &data.config.services.llm_api_key,
-        persona,
-        &channel,
-        &history,
-    )
-    .await
-    {
-        send_reply(ctx, message.channel_id, persona, Some(message), lines)
-            .await?;
-    }
+        if outcome == Outcome::Failed {
+            super::text::post_generated(
+                &ctx,
+                &database,
+                channel_id,
+                persona,
+                None,
+                Some(&message),
+            )
+            .await;
+        }
+    });
+
     Ok(())
 }
