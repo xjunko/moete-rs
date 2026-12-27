@@ -4,6 +4,9 @@ use moete_core::{
 };
 use poise::CreateReply;
 
+// anything bigger takes forever to loop through
+const MAX_NUMBER: f64 = 1e12;
+
 /// Calculate the factorial of a number.
 #[poise::command(
     prefix_command,
@@ -17,6 +20,12 @@ pub async fn factorial(
     #[rest]
     number: f64,
 ) -> Result<(), MoeteError> {
+    if number > MAX_NUMBER {
+        ctx.reply(format!("Number too big, the limit is {}.", MAX_NUMBER))
+            .await?;
+        return Ok(());
+    }
+
     let embed = moete_discord::embed::create_embed()
         .title(format!("Factorials of {}", number))
         .description({
