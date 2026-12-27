@@ -4,6 +4,7 @@ use moete_core::{
     MoeteContext,
     MoeteError,
 };
+use moete_discord::webhook::clear_deferred;
 use poise::CreateReply;
 use rand::Rng;
 use serenity::all::{
@@ -178,10 +179,14 @@ pub async fn markov(
         && let Some(user_id) = get_user_id_from_index(picked)
     {
         // skip if the user is not in the guild
-        if let Some(guild) = ctx.guild() {
-            if !guild.members.contains_key(&UserId::new(user_id)) {
-                return Ok(()); // quietly ignore
-            }
+        let is_missing = ctx.guild().is_some_and(|guild| {
+            !guild.members.contains_key(&UserId::new(user_id))
+        });
+        if is_missing {
+            // quietly ignore
+            ctx.defer_ephemeral().await?;
+            clear_deferred(ctx).await;
+            return Ok(());
         }
     }
 
@@ -202,6 +207,9 @@ pub async fn markov(
         if let Some(picked) = picked
             && let Some(user_id) = get_user_id_from_index(picked)
         {
+            // slash commands need an answer, even if it's not the real one
+            ctx.defer_ephemeral().await?;
+
             let before = match ctx {
                 poise::Context::Prefix(prefix) => Some(prefix.msg.id),
                 poise::Context::Application(_) => None,
@@ -223,6 +231,7 @@ pub async fn markov(
             )
             .await;
             if outcome == Outcome::Sent {
+                clear_deferred(ctx).await;
                 return Ok(());
             }
         }
@@ -246,6 +255,7 @@ pub async fn markov(
                 moete_discord::webhook::safe_mentions(),
             )
             .await;
+            clear_deferred(ctx).await;
         } else {
             // Show everyone's stats on error.
             let mut available_users = Vec::new();

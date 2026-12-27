@@ -7,11 +7,12 @@ use moete_discord::chat::{
     with_quote,
 };
 use moete_discord::webhook::{
+    clear_deferred,
     remember_repost,
     safe_mentions,
     send_as_user,
 };
-use poise::CreateReply;
+use serenity::all::CreateMessage;
 use tracing::error;
 
 /// Sends a message
@@ -20,6 +21,9 @@ async fn send_message(
     who: serenity::all::User,
     msg: String,
 ) -> Result<(), MoeteError> {
+    // slash commands need an answer, even if it's not the real one
+    ctx.defer_ephemeral().await?;
+
     let data: &moete_core::State = ctx.data();
     let msg = data.emotes.lock().await.text(&msg);
 
@@ -56,13 +60,12 @@ async fn send_message(
         remember_repost(original.map(|m| m.id), sent.id, &who).await;
     } else {
         // Fallback to normal message if webhook fails
-        ctx.send(
-            CreateReply::default()
-                .content(format!("{} - {}", msg, ctx.author().display_name()))
-                .allowed_mentions(safe_mentions()),
-        )
-        .await?;
+        let fallback = CreateMessage::new()
+            .content(format!("{} - {}", msg, ctx.author().display_name()))
+            .allowed_mentions(safe_mentions());
+        ctx.channel_id().send_message(ctx.http(), fallback).await?;
     }
+    clear_deferred(ctx).await;
 
     // it's out now, safe to delete. files and stickers don't carry over tho
     if let Some(original) = original

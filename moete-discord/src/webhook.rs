@@ -133,3 +133,11 @@ async fn get_or_create_webhook(
 
     webhook
 }
+
+/// removes the hidden "thinking" response, since the real one is the webhook
+/// message. only call this if nothing else was replied
+pub async fn clear_deferred(ctx: moete_core::MoeteContext<'_>) {
+    if let poise::Context::Application(app) = ctx {
+        app.interaction.delete_response(ctx.http()).await.ok();
+    }
+}
