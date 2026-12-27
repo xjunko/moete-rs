@@ -41,11 +41,8 @@ impl Currencies {
     fn custom_provider(base: &str, target: &str) -> Option<String> {
         // some providers gave more detail floats, use those whenever possible...
 
-        match (base, target) {
-            ("myr", _) => Some("bnm".to_string()),
-            (_, "myr") => Some("bnm".to_string()),
-            _ => None,
-        }
+        let is_myr = |currency: &str| currency.eq_ignore_ascii_case("myr");
+        (is_myr(base) || is_myr(target)).then(|| "bnm".to_string())
     }
 
     /// Fetches the exchange rates for a specific currency pair over a date range.
@@ -68,6 +65,7 @@ impl Currencies {
         // very accurate, but relies on FX market data
         if let Ok(mut twelve_rate) =
             self.fetch_twelve_data(base, target, start_date, end_date).await
+            && !twelve_rate.is_empty()
         {
             Self::fill_to_end_date(&mut twelve_rate, end_date);
             return Ok((twelve_rate, "High".to_string()));
@@ -172,26 +170,33 @@ impl Currencies {
             return Ok(rates.clone());
         }
 
-        let mut url = format!(
+        let url = format!(
             "https://api.frankfurter.dev/v2/rates?from={}&to={}&base={}&quotes={}",
             start_date, end_date, base, target
         );
 
+        // the custom ones don't have every currency, so ask everyone after
+        let mut urls = vec![url.clone()];
         if let Some(provider) = Self::custom_provider(base, target) {
-            url.push_str(&format!("&providers={}", provider));
+            urls.insert(0, format!("{}&providers={}", url, provider));
         }
 
-        let resp: Vec<FrankfurterRate> = reqwest::Client::new()
-            .get(&url)
-            .timeout(TIMEOUT)
-            .send()
-            .await?
-            .json()
-            .await?;
-
         let mut rates = HashMap::new();
-        for currency_rate in resp {
-            rates.insert(currency_rate.date, currency_rate.rate);
+        for url in urls {
+            let resp: Vec<FrankfurterRate> = reqwest::Client::new()
+                .get(&url)
+                .timeout(TIMEOUT)
+                .send()
+                .await?
+                .json()
+                .await?;
+
+            for currency_rate in resp {
+                rates.insert(currency_rate.date, currency_rate.rate);
+            }
+            if !rates.is_empty() {
+                break;
+            }
         }
 
         self.cache.insert(key, rates.clone());
