@@ -6,6 +6,9 @@ use chrono::{
 };
 use serde::Deserialize;
 
+// per request, so a dead provider still falls through to the next one
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Clone, Default)]
 struct CurrenciesToken {
     wise: String,
@@ -124,6 +127,7 @@ impl Currencies {
         let resp: Vec<WiseRate> = reqwest::Client::new()
             .get(&url)
             .bearer_auth(&self.token.wise)
+            .timeout(TIMEOUT)
             .send()
             .await?
             .error_for_status()?
@@ -177,8 +181,13 @@ impl Currencies {
             url.push_str(&format!("&providers={}", provider));
         }
 
-        let resp: Vec<FrankfurterRate> =
-            reqwest::get(&url).await?.json().await?;
+        let resp: Vec<FrankfurterRate> = reqwest::Client::new()
+            .get(&url)
+            .timeout(TIMEOUT)
+            .send()
+            .await?
+            .json()
+            .await?;
 
         let mut rates = HashMap::new();
         for currency_rate in resp {
@@ -290,8 +299,13 @@ impl Currencies {
             symbol, start_date, end_date, self.token.twelve
         );
 
-        let response: TwelveDataResponse =
-            reqwest::get(&url).await?.json().await?;
+        let response: TwelveDataResponse = reqwest::Client::new()
+            .get(&url)
+            .timeout(TIMEOUT)
+            .send()
+            .await?
+            .json()
+            .await?;
 
         let mut rates = HashMap::new();
 

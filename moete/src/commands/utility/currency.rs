@@ -115,8 +115,6 @@ pub async fn convert(
         && let Some(target) = target_currency
         && let Some(amount) = parse_shorthand(&amount)
     {
-        let mut currency = ctx.data().currency.lock().await;
-
         let today = chrono::Local::now();
         let tomorrow = today + Duration::days(1); // QUIRKS: needs to offset this by a day
         let a_week_ago = today - Duration::days(7);
@@ -129,10 +127,15 @@ pub async fn convert(
         let mut embed =
             discord::embed::create_embed().color(Color::from_rgb(0, 255, 0));
 
-        if let Ok((rates, level_of_accuracy)) = currency
-            .fetch_range(&base, &target, &a_week_ago_str, &tomorrow_str)
-            .await
-        {
+        // don't hold the lock while drawing the chart
+        let fetched = {
+            let mut currency = ctx.data().currency.lock().await;
+            currency
+                .fetch_range(&base, &target, &a_week_ago_str, &tomorrow_str)
+                .await
+        };
+
+        if let Ok((rates, level_of_accuracy)) = fetched {
             if let Some(latest_rate) = rates.get(&get_date_string(Some(today)))
             {
                 // NOTE: optimally if we can get the latest rate, that should mean get all the rates.
