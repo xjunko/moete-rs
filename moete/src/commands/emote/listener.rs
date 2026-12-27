@@ -1,8 +1,5 @@
 use moete_core::MoeteError;
-use moete_core::regexes::{
-    RE_EMOTE_CLEAN,
-    RE_EMOTE_TYPED,
-};
+use moete_core::regexes::RE_EMOTE_TYPED;
 use moete_discord::chat::{
     MAX_LENGTH,
     with_quote,
@@ -55,27 +52,14 @@ pub async fn on_message(
         return Ok(());
     }
 
-    let mut found_emote = false;
-    let mut converted = String::new();
-
-    // keeps the whitespace around so newlines survive
-    for part in message.content.split_inclusive(char::is_whitespace) {
-        let word = part.trim_end();
-
-        if RE_EMOTE_TYPED.is_match(word) {
-            let clean = RE_EMOTE_CLEAN.replace_all(word, "");
-            if let Some(emote) = data.emotes.lock().await.get(&clean) {
-                converted.push_str(&emote.to_string());
-                converted.push_str(&part[word.len()..]);
-                found_emote = true;
-                continue;
-            }
-        }
-
-        converted.push_str(part);
+    // most messages don't have any, so don't bother locking for those
+    if !RE_EMOTE_TYPED.is_match(&message.content) {
+        return Ok(());
     }
 
-    if !found_emote || converted.chars().count() > MAX_LENGTH {
+    let converted = data.emotes.lock().await.replace_typed(&message.content);
+    let Some(converted) = converted else { return Ok(()) };
+    if converted.chars().count() > MAX_LENGTH {
         return Ok(());
     }
 

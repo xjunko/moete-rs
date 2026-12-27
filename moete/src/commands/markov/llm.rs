@@ -143,6 +143,15 @@ pub async fn respond(
     };
     let Some(lines) = lines else { return Outcome::Failed };
 
+    // the model only knows emotes as :name:
+    let lines: Vec<String> = {
+        let emotes = data.emotes.lock().await;
+        lines
+            .into_iter()
+            .map(|line| emotes.replace_typed(&line).unwrap_or(line))
+            .collect()
+    };
+
     for (i, line) in lines.into_iter().enumerate() {
         let content = if i == 0 {
             with_quote(line, target, target.and_then(|m| m.guild_id)).await

@@ -10,6 +10,10 @@ use super::{
     MoeteError,
     serenity,
 };
+use crate::regexes::{
+    RE_EMOTE_CLEAN,
+    RE_EMOTE_TYPED,
+};
 
 /// EmoteManager handles all emoji related operation.
 #[derive(Default, Debug)]
@@ -182,6 +186,30 @@ impl EmoteManager {
     /// Returns emoji matching the ID.
     pub fn get_by_id(&self, id: u64) -> Option<&serenity::Emoji> {
         self.global().find(|e| e.id.get() == id)
+    }
+
+    /// turns typed emotes like :this: into real ones, nothing if there's none
+    pub fn replace_typed(&self, text: &str) -> Option<String> {
+        let mut found = false;
+        let mut converted = String::new();
+
+        // keeps the whitespace around so newlines survive
+        for part in text.split_inclusive(char::is_whitespace) {
+            let word = part.trim_end();
+
+            if RE_EMOTE_TYPED.is_match(word)
+                && let Some(emote) =
+                    self.get(&RE_EMOTE_CLEAN.replace_all(word, ""))
+            {
+                converted.push_str(&emote.to_string());
+                converted.push_str(&part[word.len()..]);
+                found = true;
+            } else {
+                converted.push_str(part);
+            }
+        }
+
+        found.then_some(converted)
     }
 
     /// Builds a text and transform it with emojis we can use.
