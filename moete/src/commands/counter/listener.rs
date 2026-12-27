@@ -31,7 +31,7 @@ pub static FLATTEN_WORDS: Lazy<Vec<String>> = Lazy::new(|| {
     let mut vec = Vec::new();
 
     for (main, variations) in &*WORDS {
-        vec.push(main.clone());
+        vec.push(main.to_lowercase());
         vec.extend(variations.clone());
     }
 
@@ -61,15 +61,16 @@ pub async fn on_message(
         }
     }
 
-    if FLATTEN_WORDS.iter().any(|w| message.content.to_lowercase().contains(w))
-    {
+    let content = message.content.to_lowercase();
+
+    if FLATTEN_WORDS.iter().any(|w| content.contains(w)) {
         // ok great, now we just have to find the main word.
         let mut to_increment: Vec<String> = Vec::new();
 
         for (main, variations) in &*WORDS {
             for variation in variations {
-                if message.content.to_lowercase().contains(variation)
-                    || message.content.to_lowercase().contains(main)
+                if content.contains(variation)
+                    || content.contains(&main.to_lowercase())
                 {
                     to_increment.push(main.clone());
                     break;
