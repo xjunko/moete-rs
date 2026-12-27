@@ -27,15 +27,7 @@ pub async fn shortcut(ctx: MoeteContext<'_>) -> Result<(), MoeteError> {
         )
         .await?;
 
-        let icon_url = {
-            if let Some(guild) = ctx.guild()
-                && let Some(guild_url) = guild.icon_url()
-            {
-                guild_url
-            } else {
-                ctx.author().face()
-            }
-        };
+        let icon_url = moete_discord::embed::guild_icon(ctx);
 
         let mut embeds: Vec<CreateEmbed> = Vec::new();
 
@@ -145,15 +137,7 @@ pub async fn add(
 
     let mut embed = moete_discord::embed::create_embed()
         .title("Shortcuts | Add")
-        .thumbnail({
-            if let Some(guild) = ctx.guild()
-                && let Some(guild_url) = guild.icon_url()
-            {
-                guild_url
-            } else {
-                ctx.author().face()
-            }
-        });
+        .thumbnail(moete_discord::embed::guild_icon(ctx));
 
     // check if colliding with bot's command
     {
@@ -317,15 +301,7 @@ pub async fn remove(
 
     let mut embed = moete_discord::embed::create_embed()
         .title("Shortcuts | Remove")
-        .thumbnail({
-            if let Some(guild) = ctx.guild()
-                && let Some(guild_url) = guild.icon_url()
-            {
-                guild_url
-            } else {
-                ctx.author().face()
-            }
-        });
+        .thumbnail(moete_discord::embed::guild_icon(ctx));
 
     match moete_infra::services::shortcut::remove(
         database,
@@ -392,15 +368,7 @@ pub async fn update(
 
     let mut embed = moete_discord::embed::create_embed()
         .title("Shortcuts | Update")
-        .thumbnail({
-            if let Some(guild) = ctx.guild()
-                && let Some(guild_url) = guild.icon_url()
-            {
-                guild_url
-            } else {
-                ctx.author().face()
-            }
-        });
+        .thumbnail(moete_discord::embed::guild_icon(ctx));
 
     // check if too long
     {
