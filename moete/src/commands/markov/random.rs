@@ -137,9 +137,14 @@ pub async fn on_message(
             .position(|(id, _)| *id == target_member.get())
             .map(|idx| idx as i32 + 1); // offset by one since generate uses 1-based index.
 
+        // honestly, should never happen, but you'll never know.
+        let Some(picked_option) = picked_option else {
+            return Ok(());
+        };
+
         // safe to assume we can generate now.
         if let Some((content, _)) =
-            generate(picked_option.unwrap_or(1), seed_word, database).await
+            generate(picked_option, seed_word, database).await
             && let Some(content) = content
             && let Ok(user) = target_member.to_user(ctx.http.clone()).await
             && let Some(webhook) =
