@@ -80,6 +80,7 @@ async fn complete(
             "stop": ["\n"], // one line is one turn
             "temperature": 0.7,
             "min_p": 0.05,
+            "dry_multiplier": 0.8, // it likes to copy the chat otherwise
             "max_tokens": 160
         }));
     if !api_key.is_empty() {
