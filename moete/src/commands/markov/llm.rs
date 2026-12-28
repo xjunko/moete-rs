@@ -22,7 +22,6 @@ use tracing::{
 
 use super::prompt::{
     self,
-    Prompt,
     Target,
 };
 use super::{
@@ -71,16 +70,14 @@ impl Drop for BusyChannel {
 async fn complete(
     url: &str,
     api_key: &str,
-    prompt: &Prompt,
+    prompt: &str,
 ) -> Option<Vec<String>> {
     let mut req = CLIENT
-        .post(format!("{}/v1/chat/completions", url.trim_end_matches('/')))
+        .post(format!("{}/v1/completions", url.trim_end_matches('/')))
         .timeout(Duration::from_secs(60))
         .json(&serde_json::json!({
-            "messages": [
-                { "role": "system", "content": prompt.system },
-                { "role": "user", "content": prompt.context }
-            ],
+            "prompt": prompt,
+            "stop": ["\n"], // one line is one turn
             "temperature": 0.7,
             "min_p": 0.05,
             "max_tokens": 160
@@ -98,9 +95,9 @@ async fn complete(
         },
     };
 
-    let lines: Vec<String> = data["choices"][0]["message"]["content"]
+    let lines: Vec<String> = data["choices"][0]["text"]
         .as_str()?
-        .lines()
+        .split(" / ")
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty())
         .take(MAX_REPLY_LINES)
@@ -135,7 +132,7 @@ pub async fn respond(
         else {
             return Outcome::Skipped;
         };
-        debug!("LLM prompt: {}\n{}", prompt.system, prompt.context);
+        debug!("LLM prompt: {prompt}");
 
         complete(&services.llm_url, &services.llm_api_key, &prompt).await
     };

@@ -27,7 +27,15 @@ pub fn strip_quote(text: &str) -> &str {
     }
 }
 
-/// makes the fake reply header, `strip_quote` has to match this
+/// which message the fake reply header points to
+pub fn quoted_id(text: &str) -> Option<MessageId> {
+    let header = text.lines().next().filter(|l| l.starts_with("-# ↪"))?;
+    let (_, link) = header.split_once("](https://discord.com/channels/")?;
+    let (link, _) = link.split_once(')')?;
+    link.rsplit('/').next()?.parse().ok()
+}
+
+/// makes the fake reply header, `strip_quote` and `quoted_id` have to match this
 async fn quote_header(message: &Message, guild_id: Option<GuildId>) -> String {
     let content = strip_quote(&message.content);
     let snippet: String = clean(content, 300)

@@ -3,6 +3,7 @@ use moete_discord::chat::{
     channel_name_for,
     clean,
     clean_text,
+    quoted_id,
     strip_quote,
     tidy_name,
 };
@@ -25,14 +26,8 @@ const MAX_CHARS: usize = 300;
 const MAX_LINES: usize = 4;
 const MAX_TURNS: usize = 12;
 const MAX_BYTES: usize = 3500;
-const MAX_SOMEONE: usize = 2;
 const JOIN_SECONDS: i64 = 5 * 60;
 const SILENCE_SECONDS: i64 = 30 * 60;
-
-pub struct Prompt {
-    pub system: String,
-    pub context: String,
-}
 
 /// what the persona is answering
 #[derive(Clone, Copy)]
@@ -69,6 +64,8 @@ impl<'a> Target<'a> {
 
 struct Turn {
     name: String,
+    /// who they replied to
+    to: Option<String>,
     lines: Vec<String>,
     ids: Vec<u64>,
     end: i64,
@@ -78,6 +75,7 @@ impl Turn {
     fn new(name: String, text: String, message: &Message) -> Self {
         Self {
             name,
+            to: None,
             lines: vec![text],
             ids: vec![message.id.get()],
             end: message.timestamp.unix_timestamp(),
@@ -85,7 +83,16 @@ impl Turn {
     }
 
     fn render(&self) -> String {
-        format!("{}: {}", self.name, self.lines.join(" / "))
+        let label = label(&self.name, self.to.as_deref());
+        format!("{label}: {}", self.lines.join(" / "))
+    }
+}
+
+/// `A > B` if A is replying to B. never to themselves or someone unknown
+fn label(name: &str, to: Option<&str>) -> String {
+    match to {
+        Some(to) if to != name && to != SOMEONE => format!("{name} > {to}"),
+        _ => name.to_string(),
     }
 }
 
@@ -123,6 +130,19 @@ async fn speaker(message: &Message, target_persona_id: u64) -> Option<String> {
     ))
 }
 
+/// who the message is replying to, our own replies only have the fake header
+async fn replied_to(
+    message: &Message,
+    history: &[Message],
+    target_persona_id: u64,
+) -> Option<String> {
+    let replied = message.referenced_message.as_deref().or_else(|| {
+        let id = quoted_id(&message.content)?;
+        history.iter().find(|m| m.id == id)
+    })?;
+    speaker(replied, target_persona_id).await
+}
+
 fn message_text(message: &Message) -> Option<String> {
     clean_text(strip_quote(&message.content), MAX_CHARS, |id| {
         if let Some(name) = persona_name(id) {
@@ -150,10 +170,13 @@ fn is_noise(message: &Message) -> bool {
 fn push_message(
     turns: &mut Vec<Turn>,
     name: String,
+    to: Option<String>,
     text: String,
     m: &Message,
 ) {
-    push_turn(turns, Turn::new(name, text, m), m.message_reference.is_some());
+    let is_reply =
+        m.message_reference.is_some() || quoted_id(&m.content).is_some();
+    push_turn(turns, Turn { to, ..Turn::new(name, text, m) }, is_reply);
 }
 
 fn push_turn(turns: &mut Vec<Turn>, turn: Turn, is_reply: bool) {
@@ -181,16 +204,6 @@ fn push_turn(turns: &mut Vec<Turn>, turn: Turn, is_reply: bool) {
 
 fn trim(turns: &mut Vec<Turn>) {
     // the last turn is the one being answered, so it always stays
-    let mut someone = 0;
-    for i in (0..turns.len().saturating_sub(1)).rev() {
-        if turns[i].name == SOMEONE {
-            someone += 1;
-            if someone > MAX_SOMEONE {
-                turns.remove(i);
-            }
-        }
-    }
-
     let size = |turns: &[Turn]| -> usize {
         turns.iter().map(|turn| turn.render().len() + 1).sum()
     };
@@ -208,7 +221,7 @@ pub async fn build(
     persona_id: u64,
     history: &[Message],
     target: Target<'_>,
-) -> Option<Prompt> {
+) -> Option<String> {
     let persona = persona_name(persona_id)?;
     let mut turns: Vec<Turn> = Vec::new();
 
@@ -217,7 +230,8 @@ pub async fn build(
             && let Some(name) = speaker(message, persona_id).await
             && let Some(text) = message_text(message)
         {
-            push_message(&mut turns, name, text, message);
+            let to = replied_to(message, history, persona_id).await;
+            push_message(&mut turns, name, to, text, message);
         }
     }
 
@@ -226,7 +240,8 @@ pub async fn build(
             // no noise check, they're talking to us so it has to be in there
             let name = speaker(target, persona_id).await?;
             let text = message_text(target)?;
-            push_message(&mut turns, name, text, target);
+            let to = replied_to(target, history, persona_id).await;
+            push_message(&mut turns, name, to, text, target);
             trim(&mut turns);
 
             // might be replying to something way older
@@ -248,7 +263,8 @@ pub async fn build(
                 persona_name(id).map(|name| name.to_string())
             })?;
             let end = serenity::Timestamp::now().unix_timestamp();
-            let turn = Turn { name, lines: vec![text], ids: vec![], end };
+            let turn =
+                Turn { name, to: None, lines: vec![text], ids: vec![], end };
             push_turn(&mut turns, turn, false);
         },
         Target::Latest { .. } => {
@@ -260,15 +276,14 @@ pub async fn build(
     }
     trim(&mut turns);
 
-    if turns.is_empty() {
-        return None;
-    }
+    let last = turns.last()?;
+    let answering = match target {
+        Target::Latest { .. } => None, // just talking, not a reply
+        _ => Some(last.name.as_str()),
+    };
 
+    // the model finishes the last line, so no space after the colon
     let channel = channel_name_for(ctx, channel_id);
-    Some(Prompt {
-        system: format!(
-            "You are {persona}, chatting with friends in #{channel}."
-        ),
-        context: turns.iter().map(Turn::render).collect::<Vec<_>>().join("\n"),
-    })
+    let chat = turns.iter().map(Turn::render).collect::<Vec<_>>().join("\n");
+    Some(format!("#{channel}\n{chat}\n{}:", label(persona, answering)))
 }
