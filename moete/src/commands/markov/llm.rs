@@ -35,6 +35,7 @@ use crate::serenity;
 const RANDOM_PERSONA_CAMEOS: f32 = 0.001;
 const HISTORY: u8 = 50;
 const MAX_REPLY_LINES: usize = 6;
+const MAX_TRIES: usize = 3;
 
 static CLIENT: Lazy<reqwest::Client> = Lazy::new(reqwest::Client::new);
 
@@ -106,6 +107,67 @@ async fn complete(
     if lines.is_empty() { None } else { Some(lines) }
 }
 
+/// lowercase words only, with spaces around so whole words can be matched
+fn plain_words(text: &str) -> String {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    format!(" {} ", words.join(" "))
+}
+
+/// drops lines that were already said in the chat, or twice in the reply
+fn drop_repeats(prompt: &str, lines: &[String]) -> Vec<String> {
+    let mut said: Vec<String> = prompt
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .flat_map(|(_, text)| text.split(" / "))
+        .map(plain_words)
+        .collect();
+
+    let mut fresh = Vec::new();
+    for line in lines {
+        let words = plain_words(line);
+        let count = words.split_whitespace().count();
+        let is_repeat = said.iter().any(|old| match count {
+            // people do say "lol" twice
+            0 | 1 => false,
+            2 => *old == words,
+            _ => old.contains(&words),
+        });
+        if !is_repeat {
+            fresh.push(line.clone());
+            said.push(words);
+        }
+    }
+    fresh
+}
+
+/// asks again if it only repeated what's already in the chat
+async fn complete_fresh(
+    url: &str,
+    api_key: &str,
+    prompt: &str,
+) -> Option<Vec<String>> {
+    let mut lines = complete(url, api_key, prompt).await?;
+    for _ in 1..MAX_TRIES {
+        let fresh = drop_repeats(prompt, &lines);
+        if !fresh.is_empty() {
+            return Some(fresh);
+        }
+        debug!("LLM repeated the chat, asking again: {lines:?}");
+        match complete(url, api_key, prompt).await {
+            Some(retry) => lines = retry,
+            None => break,
+        }
+    }
+
+    // still nothing new, a repeat is better than no answer
+    let fresh = drop_repeats(prompt, &lines);
+    if fresh.is_empty() { Some(lines) } else { Some(fresh) }
+}
+
 /// replies to the target as the persona
 pub async fn respond(
     ctx: &serenity::Context,
@@ -135,7 +197,7 @@ pub async fn respond(
         };
         debug!("LLM prompt: {prompt}");
 
-        complete(&services.llm_url, &services.llm_api_key, &prompt).await
+        complete_fresh(&services.llm_url, &services.llm_api_key, &prompt).await
     };
     let Some(lines) = lines else { return Outcome::Failed };
 
